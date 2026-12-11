@@ -130,6 +130,63 @@ class SettingsApiCredentialsTest(unittest.TestCase):
         self.assertEqual(response["statusCode"], 400)
         self.module.table.put_item.assert_not_called()
 
+    def test_pause_and_resume_keep_schedule_and_do_not_need_gmo(self):
+        original = {"userId": "user1", "amount": Decimal(10000), "frequency": "daily",
+                    "scheduleTime": Decimal(9)}
+        item = original
+        for paused in (True, False):
+            self.module.table.get_item.return_value = {"Item": item}
+            result = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps({"paused": paused})), None)
+            self.assertIs(json.loads(result["body"])["paused"], paused)
+            item = self.module.table.put_item.call_args.kwargs["Item"]
+            self.assertIs(item["paused"], paused)
+            self.assertEqual({k: item[k] for k in original}, original)
+            self.assertEqual(self.module.history_table.put_item.call_args.kwargs["Item"]["field"], "paused")
+        self.module.ssm.get_parameter.assert_not_called()
+
+    def test_rejects_invalid_pause_and_conflicting_writes(self):
+        self.module.table.get_item.return_value = {"Item": {"revision": "previous"}}
+        for body in ({"paused": "false"}, {"paused": 1}, {"paused": True, "amount": 1234}):
+            response = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps(body)), None)
+            self.assertEqual(response["statusCode"], 400)
+        self.module.table.put_item.assert_not_called()
+        self.module.table.put_item.side_effect = ClientError(
+            {"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        response = self.module.lambda_handler(authorized_event(
+            httpMethod="POST", path="/settings", body='{"paused":true}'), None)
+        self.assertEqual(response["statusCode"], 409)
+        self.module.history_table.put_item.assert_not_called()
+
+    def test_stale_resume_cannot_activate_an_unreviewed_plan(self):
+        self.module.table.get_item.return_value = {"Item": {"paused": True, "revision": "v2"}}
+        result = self.module.lambda_handler(authorized_event(
+            httpMethod="POST", path="/settings", body='{"paused":false,"revision":"v1"}'), None)
+        self.assertEqual(result["statusCode"], 409)
+        self.module.table.put_item.assert_not_called()
+
+    def test_history_pagination_uses_fixed_user_and_returns_sort_key(self):
+        cursor = "123#purchase#id"
+        self.module.history_table.query.return_value = {
+            "Items": [], "LastEvaluatedKey": {"userId": "user1", "sk": cursor}}
+        event = authorized_event(httpMethod="GET", path="/history")
+        first = self.module.lambda_handler(event, None)
+        self.assertEqual(json.loads(first["body"])["nextCursor"], cursor)
+        event["queryStringParameters"] = {"cursor": cursor, "userId": "other"}
+        self.module.history_table.query.return_value = {"Items": []}
+        last = self.module.lambda_handler(event, None)
+        self.assertIsNone(json.loads(last["body"])["nextCursor"])
+        self.assertEqual(self.module.history_table.query.call_args.kwargs["ExclusiveStartKey"],
+                         {"userId": "user1", "sk": cursor})
+
+    def test_buying_power_zero_is_distinct_from_unavailable(self):
+        with patch.object(self.module, "_private_get", side_effect=[
+            {"availableAmountForSpot": "0", "availableAmount": "123"},
+            {"availableAmount": "456"}, {}, RuntimeError("denied")]):
+            for expected in (0, 456, None, None):
+                self.assertEqual(self.module._spot_buying_power("key", "secret"), expected)
+
     def test_history_excludes_legacy_dry_runs_from_purchase_totals(self):
         self.module.history_table.query.return_value = {"Items": [
             {"sk": "test", "type": "purchase", "status": "ok", "orderId": "DRY_RUN", "amount": 10000},
@@ -393,6 +450,17 @@ class AutoPurchaseCredentialsTest(unittest.TestCase):
 
         with self.assertRaises(self.module.DuplicateExecution):
             self.module._acquire_execution(self.module.datetime.now(self.module.JST))
+
+    def test_pause_blocks_new_orders_but_allows_reconciliation(self):
+        self.module.table.get_item.return_value = {"Item": {"paused": True}}
+        with patch.object(self.module, "place_order") as order, patch.object(
+                self.module, "_reconcile_pending") as reconcile:
+            response = self.module.lambda_handler({}, None)
+            self.assertIn("一時停止", response["body"])
+            self.module.execution_table.put_item.assert_not_called()
+            order.assert_not_called()
+            self.module.lambda_handler({"action": "reconcile"}, None)
+            reconcile.assert_called_once()
 
     def test_invalid_frequency_never_claims_or_places_order(self):
         self.module.table.get_item.return_value = {

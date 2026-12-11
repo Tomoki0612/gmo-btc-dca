@@ -526,7 +526,7 @@ def _reconcile_pending():
     """Recover stale executions without ever submitting an order."""
     if DRY_RUN == "true":
         return {"statusCode": 200, "body": "DRY_RUNでは本番注文を照合しません"}
-    settings = table.get_item(Key={"userId": USER_ID}).get("Item") or {}
+    settings = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True).get("Item") or {}
     global API_KEY, API_SECRET
     API_KEY, API_SECRET = _get_api_credentials(settings)
     if not API_KEY or not API_SECRET:
@@ -622,9 +622,11 @@ def lambda_handler(event, context):
     investment_amount = None
     completed = False
     try:
-        settings = table.get_item(Key={"userId": USER_ID}).get("Item")
+        settings = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True).get("Item")
         if not settings:
             raise ValueError("設定が見つかりません")
+        if settings.get("paused", False) is not False:
+            return {"statusCode": 200, "body": "スキップ（積立一時停止中）"}
         investment_amount, frequency, schedule_day, schedule_time = _validate_purchase_settings(settings)
         now = datetime.now(JST)
         if now.hour != schedule_time:

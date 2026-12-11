@@ -1,4 +1,5 @@
 import json
+import math
 import hmac
 import hashlib
 import time
@@ -87,6 +88,7 @@ def _public_settings(item, api_configured):
         for key, value in item.items()
         if key not in {"apiKey", "apiSecret"}
     }
+    public["paused"] = item.get("paused", False)
     public["apiConfigured"] = api_configured
     return public
 
@@ -132,7 +134,11 @@ def _validated_settings_patch(body, existing):
     if not (SETTING_FIELDS & body.keys()):
         return {}
 
-    candidate = {key: existing.get(key) for key in SETTING_FIELDS}
+    # DynamoDB returns integral numbers as Decimal. Keep JSON input validation strict.
+    candidate = {
+        key: decimal_to_num(value) if isinstance(value, Decimal) else value
+        for key, value in existing.items() if key in SETTING_FIELDS
+    }
     candidate.update({key: body.get(key) for key in SETTING_FIELDS if key in body})
 
     amount = _integer(candidate.get("amount"), "積立金額")
@@ -177,30 +183,43 @@ def _sign(secret, timestamp, method, path, body=""):
     ).hexdigest()
 
 
-def _fetch_assets(api_key, api_secret):
+def _private_get(api_key, api_secret, path):
     timestamp = f"{int(time.time() * 1000)}"
-    path = "/v1/account/assets"
     sign = _sign(api_secret, timestamp, "GET", path)
     headers = {
         "API-KEY": api_key,
         "API-TIMESTAMP": timestamp,
         "API-SIGN": sign,
     }
-    data = _http_get_json(GMO_PRIVATE + path, headers=headers)
+    data = _http_get_json(GMO_PRIVATE + path, headers=headers, timeout=3)
     if data.get("status") != 0:
-        raise RuntimeError(f"GMO assets API error: {data.get('messages')}")
-    return data.get("data", []) or []
+        raise RuntimeError(f"GMO account API error: {data.get('messages')}")
+    return data.get("data")
+
+
+def _fetch_assets(api_key, api_secret):
+    return _private_get(api_key, api_secret, "/v1/account/assets") or []
+
+
+def _spot_buying_power(api_key, api_secret):
+    # A missing permission or an unavailable margin API must not hide assets.
+    try:
+        data = _private_get(api_key, api_secret, "/v1/account/margin") or {}
+        value = float(data.get("availableAmountForSpot", data.get("availableAmount")))
+        return value if math.isfinite(value) else None
+    except Exception:
+        return None
 
 
 def _fetch_btc_price():
-    data = _http_get_json(f"{GMO_PUBLIC}/v1/ticker?symbol=BTC")
+    data = _http_get_json(f"{GMO_PUBLIC}/v1/ticker?symbol=BTC", timeout=3)
     if data.get("status") != 0 or not data.get("data"):
         raise RuntimeError("BTC価格の取得に失敗しました")
     return float(data["data"][0]["last"])
 
 
 def _handle_balance():
-    item = table.get_item(Key={"userId": USER_ID}).get("Item") or {}
+    item = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True).get("Item") or {}
     try:
         api_key, api_secret, _ = _load_api_credentials(item)
     except Exception as e:
@@ -238,6 +257,7 @@ def _handle_balance():
     return _json_response(200, {
         "configured": True,
         "jpy": jpy,
+        "buyingPower": _spot_buying_power(api_key, api_secret),
         "btc": btc,
         "btcJpyRate": rate,
         "updatedAt": datetime.utcnow().isoformat() + "Z",
@@ -333,12 +353,18 @@ def _diff_and_record(old, new, old_api_configured=False, new_api_configured=Fals
         )
 
 
-def _handle_history():
+def _handle_history(cursor=None):
+    kwargs = {}
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor or len(cursor.encode()) > 1024:
+            return _json_response(400, {"message": "履歴の開始位置が不正です"})
+        kwargs["ExclusiveStartKey"] = {"userId": USER_ID, "sk": cursor}
     try:
         resp = history_table.query(
             KeyConditionExpression=Key("userId").eq(USER_ID),
             ScanIndexForward=False,
             Limit=200,
+            **kwargs,
         )
     except Exception as e:  # noqa: BLE001
         return _json_response(502, {"message": f"履歴取得エラー: {e}"})
@@ -373,7 +399,43 @@ def _handle_history():
             })
         items.append(row)
 
-    return _json_response(200, {"items": items})
+    return _json_response(200, {
+        "items": items,
+        "nextCursor": (resp.get("LastEvaluatedKey") or {}).get("sk"),
+    })
+
+
+def _save_settings(item, existing):
+    # Concurrent schedule/credential saves must never undo a pause.
+    options = {"ConditionExpression": "attribute_not_exists(#revision)",
+               "ExpressionAttributeNames": {"#revision": "revision"}}
+    if "revision" in existing:
+        options.update(ConditionExpression="#revision = :old",
+                       ExpressionAttributeValues={":old": existing["revision"]})
+    item["revision"] = uuid.uuid4().hex
+    try:
+        table.put_item(Item=item, **options)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return _json_response(409, {"message": "設定が変更されました。再読み込みしてください"})
+        return _json_response(502, {"message": "設定を保存できませんでした"})
+    return None
+
+
+def _set_paused(body, existing):
+    if set(body) != {"paused"} or not isinstance(body["paused"], bool):
+        return _json_response(400, {"message": "pausedには真偽値のみ指定してください"})
+    paused = body["paused"]
+    item = existing
+    if existing.get("paused", False) != paused:
+        # Do not require a working GMO connection or SSM access to pause.
+        item = {**existing, "userId": USER_ID, "paused": paused}
+        error = _save_settings(item, existing)
+        if error:
+            return error
+        before, after = ("稼働中", "一時停止中") if paused else ("一時停止中", "稼働中")
+        _put_history_change("paused", before, after)
+    return _json_response(200, {"paused": paused, "revision": item.get("revision")})
 
 
 def lambda_handler(event, context):
@@ -393,11 +455,11 @@ def lambda_handler(event, context):
 
     if path.endswith("/history"):
         if method == "GET":
-            return _handle_history()
+            return _handle_history((event.get("queryStringParameters") or {}).get("cursor"))
         return _json_response(405, {"message": "Method Not Allowed"})
 
     if method == "GET":
-        response = table.get_item(Key={"userId": USER_ID})
+        response = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True)
         item = response.get("Item", {})
         try:
             api_key, api_secret, _ = _load_api_credentials(item)
@@ -414,7 +476,13 @@ def lambda_handler(event, context):
         if not isinstance(body, dict):
             return _json_response(400, {"message": "JSONオブジェクトを指定してください"})
 
-        existing = table.get_item(Key={"userId": USER_ID}).get("Item") or {}
+        existing = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True).get("Item") or {}
+        # Do not resume or overwrite a different plan from the one reviewed.
+        expected = body.pop("revision", existing.get("revision"))
+        if expected != existing.get("revision"):
+            return _json_response(409, {"message": "設定が変更されました。再読み込みしてください"})
+        if "paused" in body:
+            return _set_paused(body, existing)
         try:
             settings_patch = _validated_settings_patch(body, existing)
         except ValueError as e:
@@ -458,10 +526,9 @@ def lambda_handler(event, context):
             else:
                 item[key] = val
 
-        try:
-            table.put_item(Item=item)
-        except Exception as e:
-            return _json_response(502, {"message": f"設定の保存エラー: {e}"})
+        error = _save_settings(item, existing)
+        if error:
+            return error
 
         new_api_configured = bool(final_key and final_secret)
         try:
@@ -475,6 +542,8 @@ def lambda_handler(event, context):
             print(f"diff record failed: {e}")
         return _json_response(200, {
             "message": "saved",
+            "revision": item["revision"],
+            "paused": item.get("paused", False),
             "apiConfigured": new_api_configured,
         })
 

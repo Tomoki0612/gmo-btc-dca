@@ -1,0 +1,72 @@
+.dashboard {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.dashboard h1, .dashboard h2 { margin: 0; color: var(--text); }
+.dashboard h1 { font-size: 21px; }
+.dashboard h2 { font-size: 16px; }
+.dash-row, .dash-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dash-row { justify-content: space-between; }
+.dash-plan {
+  padding: 26px;
+  border-radius: 20px;
+  color: #dae3ef;
+  background: #182333 url('/coins.svg') right center / auto 96% no-repeat;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.dash-plan strong { font-size: 18px; color: white; }
+.dash-amount { color: white; font-size: clamp(30px, 7vw, 42px); font-weight: 750; }
+.dash-amount small { font-size: 14px; color: #ffb872; }
+.dash-actions { margin-top: 18px; }
+.dash-actions .btn { border: 1px solid #718198; color: white; background: #182333; min-height: 44px; }
+.dash-actions .btn--primary { border: none; color: #271807; background: #ff983f; }
+.dash-actions .btn:disabled { opacity: 0.6; cursor: default; }
+.dash-alert {
+  padding: 14px;
+  margin: 0;
+  border-left: 4px solid var(--accent);
+  background: var(--accent-soft);
+}
+.dash-grid, .performance dl { display: grid; gap: 14px; }
+.dash-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dash-purchase { padding: 13px 0; border-top: 1px solid var(--border-soft); font-size: 14px; overflow-wrap: anywhere; }
+.dash-purchase time, .performance dt, .dash-note { color: var(--text-dim); font-size: 13px; }
+.dash-purchase strong { display: block; margin-top: 6px; }
+.performance dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.performance dd { margin: 4px 0 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.performance [data-sign="1"] { color: var(--green); }
+.performance [data-sign="-1"] { color: var(--red); }
+.dash-note { line-height: 1.6; margin: 8px 0; }
+.dashboard .text-btn, .hist-main .text-btn { color: var(--text-dim); min-height: 44px; }
+.dashboard .refresh-btn { min-height: 36px; }
+@media (max-width: 700px) {
+  .dashboard { padding: 12px 16px; gap: 12px; }
+  .dash-grid { grid-template-columns: minmax(0, 1fr); }
+  .dash-plan { padding: 20px; background-position: right top; background-size: auto 52%; }
+  .dash-actions .btn { padding: 10px 12px; font-size: 13px; }
+  .performance dd { font-size: 15px; }
+}
+@media (max-width: 440px) {
+  .dash-plan { background-size: 34% auto; }
+  .dash-amount small { font-size: 12px; white-space: nowrap; }
+}
+@media (max-width: 360px) {
+  .dash-plan { background-image: none; }
+  .performance dl { grid-template-columns: 1fr; }
+}
+.dashboard .balance-row__amount { overflow-wrap: anywhere; }
+.dashboard .balance-row { gap: 8px; flex-wrap: wrap; }
+.dashboard .balance-row__right { margin-left: auto; }
+.dashboard .dash-plan p { max-width: 65%; }
+.home-tab { color: var(--text-dim); }
