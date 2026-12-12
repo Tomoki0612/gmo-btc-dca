@@ -1,4 +1,5 @@
 import { BonusDays } from './BonusDays';
+import { BalanceReminders } from './BalanceReminders';
 import { useState } from 'react';
 import { API_URL, authFetch } from './api';
 import { FREQ_LABEL, WEEKDAYS, fmtYen, fmtSchedule, fmtTime, nextPurchase, bonusError, describeBonuses } from './schedule';
@@ -393,6 +394,8 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
 
         <BonusDays rows={bonusDays} onChange={setBonusDays} changed={bonusChanged}
           error={problem} next={next?.nextBonus} paused={savedSettings.paused} />
+
+        <BalanceReminders savedSettings={savedSettings} onSaved={onSaved} busy={busy} setBusy={setBusy} />
 
         <FieldCard
           label="GMOコイン API"

@@ -36,6 +36,7 @@ GMO_PUBLIC = "https://api.coin.z.com/public"
 JST = timezone(timedelta(hours=9))
 
 USER_ID = "user1"
+DEFAULT_REMINDER_DAYS = (3, 1)
 SETTING_FIELDS = {"amount", "frequency", "scheduleDay", "scheduleTime", "bonusDays"}
 
 FREQ_LABEL = {"daily": "毎日", "weekly": "毎週", "monthly": "毎月"}
@@ -89,6 +90,7 @@ def _public_settings(item, api_configured):
         if key not in {"apiKey", "apiSecret"}
     }
     public["bonusDays"] = item.get("bonusDays", [])
+    public["balanceReminderDays"] = item.get("balanceReminderDays", DEFAULT_REMINDER_DAYS)
     public["paused"] = item.get("paused", False)
     public["apiConfigured"] = api_configured
     return public
@@ -461,6 +463,28 @@ def _save_settings(item, existing):
     return None
 
 
+def _set_reminders(body, existing):
+    days = body["balanceReminderDays"]
+    if (set(body) != {"balanceReminderDays"} or not isinstance(days, list)
+            or any(type(day) is not int or day not in DEFAULT_REMINDER_DAYS for day in days)
+            or len(set(days)) != len(days)):
+        return _json_response(400, {"message": "通知日は3日前と前日から選択してください"})
+
+    def describe(values):
+        return "・".join("3日前" if day == 3 else "前日" for day in values) or "オフ"
+
+    previous = list(existing.get("balanceReminderDays", DEFAULT_REMINDER_DAYS))
+    selected = sorted(days, reverse=True)
+    item = existing
+    if previous != selected:
+        item = {**existing, "userId": USER_ID, "balanceReminderDays": selected}
+        error = _save_settings(item, existing)
+        if error:
+            return error
+        _put_history_change("balanceReminderDays", describe(previous), describe(selected))
+    return _json_response(200, {"balanceReminderDays": selected, "revision": item.get("revision")})
+
+
 def _set_paused(body, existing):
     if set(body) != {"paused"} or not isinstance(body["paused"], bool):
         return _json_response(400, {"message": "pausedには真偽値のみ指定してください"})
@@ -517,11 +541,15 @@ def lambda_handler(event, context):
 
         existing = table.get_item(Key={"userId": USER_ID}, ConsistentRead=True).get("Item") or {}
         # Do not resume or overwrite a different plan from the one reviewed.
+        if "balanceReminderDays" in body and "revision" not in body:
+            return _json_response(400, {"message": "設定を再読み込みしてください"})
         expected = body.pop("revision", existing.get("revision"))
         if expected != existing.get("revision"):
             return _json_response(409, {"message": "設定が変更されました。再読み込みしてください"})
         if "paused" in body:
             return _set_paused(body, existing)
+        if "balanceReminderDays" in body:
+            return _set_reminders(body, existing)
         try:
             settings_patch = _validated_settings_patch(body, existing)
         except ValueError as e:

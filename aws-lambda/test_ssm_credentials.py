@@ -75,8 +75,46 @@ class SettingsApiCredentialsTest(unittest.TestCase):
 
         self.assertEqual(response["statusCode"], 200)
         self.assertTrue(body["apiConfigured"])
+        self.assertEqual(body["balanceReminderDays"], [3, 1])
         self.assertNotIn("apiKey", body)
         self.assertNotIn("apiSecret", body)
+
+    def test_reminders_saved_independently_and_off_survives_reload(self):
+        original = {"userId": "user1", "paused": True, "amount": 10000, "scheduleTime": 8,
+                    "frequency": "daily", "bonusDays": [{"date": "05-10", "amount": 3000}]}
+        item = original.copy()
+        for days in ([3], [1], [1, 3], []):
+            self.module.table.get_item.return_value = {"Item": item}
+            body = {"balanceReminderDays": days, "revision": item.get("revision")}
+            res = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps(body)), None)
+            self.assertEqual(res["statusCode"], 200)
+            item = self.module.table.put_item.call_args.kwargs["Item"]
+            self.assertEqual({k: item[k] for k in original}, original)
+            self.assertEqual(item["balanceReminderDays"], sorted(days, reverse=True))
+            self.assertEqual(json.loads(res["body"])["revision"], item["revision"])
+            self.assertEqual(self.module.history_table.put_item.call_args.kwargs["Item"]["field"], "balanceReminderDays")
+        self.module.ssm.get_parameter.assert_not_called()
+        self.module.ssm.put_parameter.assert_not_called()
+        self.module.table.get_item.return_value = {"Item": item}
+        self.module.ssm.get_parameter.side_effect = parameter_not_found()
+        res = self.module.lambda_handler(authorized_event(httpMethod="GET", path="/settings"), None)
+        self.assertEqual(json.loads(res["body"])["balanceReminderDays"], [])
+
+    def test_reminders_reject_invalid_mixed_and_stale_updates(self):
+        self.module.table.get_item.return_value = {"Item": {"revision": "v2"}}
+        for value in (None, {}, True, "1", [1, 1], [2], [1.0], [True], ["3"], [[1]]):
+            body = {"balanceReminderDays": value, "revision": "v2"}
+            res = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps(body)), None)
+            self.assertEqual(res["statusCode"], 400)
+        for extra, status in [({}, 400), ({"revision": "v1"}, 409), ({"revision": "v2", "amount": 9999}, 400)]:
+            body = {"balanceReminderDays": [], **extra}
+            res = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps(body)), None)
+            self.assertEqual(res["statusCode"], status)
+        self.module.table.put_item.assert_not_called()
+        self.module.history_table.put_item.assert_not_called()
 
     def test_post_migrates_legacy_credentials_and_removes_dynamodb_fields(self):
         self.module.table.get_item.return_value = {
@@ -321,6 +359,20 @@ class AutoPurchaseCredentialsTest(unittest.TestCase):
         )
 
         self.assertEqual(credentials, ("ssm-key", "ssm-secret"))
+
+    def test_reminder_does_not_fall_back_to_email(self):
+        self.module.ssm.get_parameter.side_effect = parameter_not_found()
+        self.assertFalse(self.module.send_notification("不足", "確認", discord_only=True))
+        self.module.sns.publish.assert_not_called()
+
+    def test_balance_distinguishes_zero_from_unavailable(self):
+        with patch.object(self.module, "API_KEY", "test", create=True), patch.object(
+            self.module, "API_SECRET", "test", create=True
+        ), patch.object(self.module.requests, "get") as get:
+            for data, expected in [({}, None), ({"availableAmountForSpot": "0", "availableAmount": 100}, 0),
+                                   ({"availableAmount": "500"}, 500), ({"availableAmount": "NaN"}, None)]:
+                get.return_value.json.return_value = {"status": 0, "data": data}
+                self.assertEqual(self.module.get_account_balance(), expected)
 
     def test_notification_prefers_discord_without_sending_email(self):
         self.module.ssm.get_parameter.return_value = {

@@ -375,6 +375,7 @@ export function MainApp({ signOut }) {
           revision: data.revision ?? null,
           paused: data.paused === true,
           bonusDays: data.bonusDays ?? [],
+          balanceReminderDays: data.balanceReminderDays ?? [3, 1],
           hasSchedule: data.amount != null && data.frequency != null && data.scheduleTime != null
             && (data.frequency === 'daily' || data.scheduleDay != null),
           amount: data.amount ?? 10000,
