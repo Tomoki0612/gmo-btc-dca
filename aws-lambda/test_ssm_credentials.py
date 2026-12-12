@@ -130,6 +130,36 @@ class SettingsApiCredentialsTest(unittest.TestCase):
         self.assertEqual(response["statusCode"], 400)
         self.module.table.put_item.assert_not_called()
 
+    def test_edit_bonus_days_without_losing_schedule_or_pause(self):
+        original = {"userId": "user1", "amount": Decimal(10000), "frequency": "monthly",
+                    "scheduleDay": Decimal(1), "scheduleTime": Decimal(9), "paused": True}
+        self.module.ssm.get_parameter.side_effect = parameter_not_found()
+        rows = [{"date": "02-29", "amount": 1000}, {"date": "12-25", "amount": 500000}]
+        for bonuses in (list(reversed(rows)), []):
+            self.module.table.get_item.return_value = {"Item": original}
+            res = self.module.lambda_handler(authorized_event(
+                httpMethod="POST", path="/settings", body=json.dumps({"bonusDays": bonuses})), None)
+            self.assertEqual(res["statusCode"], 200)
+            original = self.module.table.put_item.call_args.kwargs["Item"]
+            self.assertTrue(original["paused"])
+            self.assertEqual(original["amount"], 10000)
+            self.assertEqual(original["bonusDays"], rows if bonuses else [])
+            self.assertEqual(json.loads(res["body"])["bonusDays"], original["bonusDays"])
+            self.assertEqual(self.module.history_table.put_item.call_args.kwargs["Item"]["field"], "bonusDays")
+
+    def test_invalid_bonus_days_or_combined_amount_cannot_be_saved(self):
+        existing = {"amount": 10000, "frequency": "daily", "scheduleTime": 9}
+        row = {"date": "12-25", "amount": 10000}
+        for bonuses in (None, [row, row], [{"date": "02-30", "amount": 1000}],
+                        [{"date": "12-25", "amount": 490001}], [dict(row, amount=999)],
+                        [dict(row, amount=1000.5)], [dict(row, amount=True)], [dict(row, date="1-1")]):
+            with self.subTest(bonuses=bonuses), self.assertRaises(ValueError):
+                self.module._validated_settings_patch({"bonusDays": bonuses}, existing)
+        existing["bonusDays"] = [dict(row, amount=Decimal("10000"))]
+        with self.assertRaises(ValueError):
+            self.module._validated_settings_patch({"amount": 500000}, existing)
+        self.assertEqual(self.module._validated_settings_patch({"amount": 5000}, existing)["bonusDays"], [row])
+
     def test_pause_and_resume_keep_schedule_and_do_not_need_gmo(self):
         original = {"userId": "user1", "amount": Decimal(10000), "frequency": "daily",
                     "scheduleTime": Decimal(9)}

@@ -1,6 +1,7 @@
+import { BonusDays } from './BonusDays';
 import { useState } from 'react';
 import { API_URL, authFetch } from './api';
-import { FREQ_LABEL, WEEKDAYS, fmtYen, fmtSchedule, fmtTime, nextRun } from './schedule';
+import { FREQ_LABEL, WEEKDAYS, fmtYen, fmtSchedule, fmtTime, nextPurchase, bonusError, describeBonuses } from './schedule';
 
 function FieldCard({ label, icon, changed, currentDisplay, children, footer, onClick, linkLike, rightAdornment }) {
   return (
@@ -257,6 +258,11 @@ function TimeField({ value, saved, onChange }) {
   );
 }
 
+function sameBonuses(rows, other) {
+  return Array.isArray(other) && rows.length === other.length &&
+    rows.every((row, i) => row.date === other[i]?.date && row.amount === other[i]?.amount);
+}
+
 export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, busy, setBusy, now }) {
   const hasSaved = savedSettings.hasSchedule;
   const savedAmount = savedSettings?.amount ?? 0;
@@ -264,6 +270,8 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
   const savedDay = savedSettings?.scheduleDay ?? 1;
   const savedTime = savedSettings?.scheduleTime ?? 0;
 
+  const savedBonuses = savedSettings.bonusDays;
+  const [bonusDays, setBonusDays] = useState(savedBonuses);
   const [amount, setAmount] = useState(savedAmount);
   const [frequency, setFrequency] = useState(savedFrequency);
   const [scheduleDay, setScheduleDay] = useState(savedDay);
@@ -293,11 +301,20 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
   if (scheduleTime !== savedTime) {
     changes.push({ k: 'time', label: '積立時間', before: fmtTime(savedTime), after: fmtTime(scheduleTime) });
   }
+  const sorted = [...bonusDays].sort((a, b) => a.date.localeCompare(b.date));
+  const bonusChanged = !sameBonuses(sorted, savedBonuses);
+  const problem = bonusError(bonusDays, amount, frequency, scheduleDay);
+  const next = problem ? null : nextPurchase({ amount, frequency, scheduleDay, scheduleTime, bonusDays }, now);
+  if (bonusChanged) {
+    changes.push({ k: 'bonusDays', label: 'ボーナス日', before: fmtYen(savedBonuses.reduce((sum, b) => sum + b.amount, 0)),
+      after: fmtYen(sorted.reduce((sum, b) => sum + b.amount, 0)) });
+  }
   const hasChanges = changes.length > 0 || !hasSaved;
   const amountValid = amount >= AMOUNT_MIN && amount <= AMOUNT_MAX;
-  const canSave = hasChanges && amountValid && !busy;
+  const canSave = hasChanges && amountValid && !problem && !busy;
 
   const discard = () => {
+    setBonusDays(savedBonuses);
     setAmount(savedAmount);
     setFrequency(savedFrequency);
     setScheduleDay(savedDay);
@@ -307,12 +324,18 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
 
   const save = async () => {
     if (!canSave) return;
+    if (bonusChanged && !window.confirm(
+      '毎年のボーナス設定を保存しますか？\n変更前　' + describeBonuses(savedBonuses)
+      + '\n変更後　' + describeBonuses(sorted)
+      + '\n通常日と重なる場合は合算して1回購入します。'
+    )) return;
     setBusy('settings');
     setError('');
     try {
       const body = {
         revision: savedSettings.revision,
         amount: Number(amount),
+        bonusDays: sorted,
         frequency,
         scheduleDay: frequency === 'daily' ? null : Number(scheduleDay),
         scheduleTime: Number(scheduleTime),
@@ -320,6 +343,9 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
       const res = await authFetch(API_URL, { method: 'POST', body: JSON.stringify(body) });
       const result = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(result.message || 'API通信エラー');
+      if (bonusChanged && !sameBonuses(sorted, result.bonusDays)) {
+        throw new Error('ボーナス設定の保存を確認できません。再読み込みしてください。');
+      }
       onSaved({ ...savedSettings, ...body, hasSchedule: true, revision: result.revision,
         paused: result.paused ?? savedSettings.paused });
       setToast('積立設定を保存しました');
@@ -338,14 +364,15 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
       <section className="hero-preview">
         <div className="hero-preview__label">{savedSettings.paused ? '一時停止中・保存しても再開しません' : hasChanges ? '保存後の積立予定（未保存）' : '次回の積立'} ・ JST</div>
         <h1 ref={headingRef} tabIndex={-1} className="hero-preview__value">
-          {savedSettings.paused ? '一時停止中' : nextRun(frequency, scheduleDay, scheduleTime, now)}
+          {savedSettings.paused ? '一時停止中' : (next?.label ?? '入力内容を確認')}
         </h1>
         <div className="hero-preview__meta">
           <span>BTC</span>
           <span className="dot-sep">•</span>
-          <span>{fmtYen(amount)}</span>
+          <span>{next ? fmtYen(savedSettings.paused ? amount : next.total) : '—'}</span>
+          {!savedSettings.paused && next?.extra > 0 && <span>（ボーナス分 {fmtYen(next.extra)}）</span>}
           <span className="dot-sep">•</span>
-          <span>{fmtSchedule(frequency, scheduleDay)} {fmtTime(scheduleTime)}</span>
+          <span>通常　{fmtSchedule(frequency, scheduleDay)} {fmtTime(scheduleTime)}</span>
         </div>
       </section>
 
@@ -363,6 +390,9 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
           onChangeDay={setScheduleDay}
         />
         <TimeField value={scheduleTime} saved={savedTime} onChange={setScheduleTime} />
+
+        <BonusDays rows={bonusDays} onChange={setBonusDays} changed={bonusChanged}
+          error={problem} next={next?.nextBonus} paused={savedSettings.paused} />
 
         <FieldCard
           label="GMOコイン API"
@@ -399,7 +429,7 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
               <span className="save-bar__countLabel">{hasSaved ? '件の変更' : '設定'}</span>
             </div>
             <ul className="save-bar__list">
-              {changes.slice(0, 3).map((c) => (
+              {changes.map((c) => (
                 <li key={c.k}>
                   <span className="save-bar__listLabel">{c.label}</span>
                   <span className="save-bar__before">{c.before}</span>

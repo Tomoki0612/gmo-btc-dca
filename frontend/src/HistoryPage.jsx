@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { fmtBtc, fmtHistDate, fmtDateShort, fmtTimeShort, ymKey } from './schedule';
+import { fmtYen, fmtBtc, fmtHistDate, fmtDateShort, fmtTimeShort, ymKey } from './schedule';
 
-const FIELD_LABEL = { paused: '積立状態', time: '積立時間', amount: '積立金額', schedule: 'スケジュール', api: 'API設定' };
+const FIELD_LABEL = { bonusDays: 'ボーナス日', paused: '積立状態', time: '積立時間', amount: '積立金額', schedule: 'スケジュール', api: 'API設定' };
 
 function HistoryItem({ item }) {
   const { day, wd } = fmtDateShort(item.at);
@@ -20,6 +20,7 @@ function HistoryItem({ item }) {
           <span className="tl-rail__dot"></span>
         </div>
         <div className="tl-body">
+          {item.bonusAmount > 0 && <div className="tl-meta">ボーナス設定分 {fmtYen(item.bonusAmount)}</div>}
           {ok ? (
             <>
               <div className="tl-line">

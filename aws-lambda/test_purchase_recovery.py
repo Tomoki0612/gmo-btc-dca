@@ -35,6 +35,7 @@ class PurchaseRecoveryTest(unittest.TestCase):
         }}
         self.m.execution_table = Mock()
         self.m.execution_table.put_item.side_effect = self.put_execution
+        self.m.execution_table.meta.client.transact_write_items.side_effect = self.transaction
         self.m.execution_table.update_item.side_effect = self.update_execution
         self.m.execution_table.scan.side_effect = self.scan_executions
         self.m.history_table = Mock()
@@ -59,6 +60,19 @@ class PurchaseRecoveryTest(unittest.TestCase):
             raise self.conflict()
         self.records[Item["executionKey"]] = copy.deepcopy(Item)
 
+    def transaction(self, TransactItems):
+        puts = [op["Put"] for op in TransactItems]
+        self.assertEqual(len(puts), 2)
+        for op in puts:
+            self.assertEqual(op["ConditionExpression"], "attribute_not_exists(executionKey)")
+            if op["Item"]["executionKey"] in self.records:
+                raise fixtures.ClientError({
+                    "Error": {"Code": "TransactionCanceledException"},
+                    "CancellationReasons": [{"Code": "ConditionalCheckFailed"}],
+                }, "TransactWriteItems")
+        for op in puts:
+            self.put_execution(**op)
+
     def update_execution(self, Key, UpdateExpression, ExpressionAttributeValues,
                          ExpressionAttributeNames=None, ConditionExpression=None, **kwargs):
         record = self.records[Key["executionKey"]]
@@ -73,7 +87,7 @@ class PurchaseRecoveryTest(unittest.TestCase):
     def scan_executions(self, **kwargs):
         cutoff = (self.m.datetime.now(self.m.JST) - timedelta(minutes=5)).isoformat(timespec="seconds")
         return {"Items": [copy.deepcopy(r) for r in self.records.values()
-                          if r["startedAt"] < cutoff and (r["status"] in {
+                          if "historySk" in r and r["startedAt"] < cutoff and (r["status"] in {
                               "started", "submitting", "ordered", "reconciliation_pending"
                           } or r.get("notificationPending"))]}
 
@@ -88,6 +102,63 @@ class PurchaseRecoveryTest(unittest.TestCase):
 
     def reconcile(self):
         return self.m.lambda_handler({"action": "reconcile"}, None)
+
+    def test_bonus_merges_into_one_order_and_survives_reconciliation(self):
+        settings = self.m.table.get_item.return_value["Item"]
+        settings["bonusDays"] = [{"date": self.now.strftime("%m-%d"), "amount": Decimal(20000)}]
+        self.wait.side_effect = SimulatedLambdaTermination
+        with self.assertRaises(SimulatedLambdaTermination):
+            self.m.lambda_handler({}, None)
+        record = next(r for r in self.records.values() if "historySk" in r)
+        self.assertEqual(record["requestedAmount"], 30000)
+        record["startedAt"] = (self.now - timedelta(hours=1)).isoformat(timespec="seconds")
+        self.wait.side_effect = None
+        self.reconcile()
+        self.m.lambda_handler({}, None)
+        self.post.assert_called_once()
+        self.assertEqual(len(self.history), 1)
+        item = next(iter(self.history.values()))
+        self.assertEqual(item["status"], "ok")
+        self.assertEqual(item["bonusAmount"], 20000)
+        self.assertEqual(item["amount"], 10005)  # actual execution, not the requested amount
+        later = self.now.replace(hour=(self.now.hour + 1) % 24)
+        with self.assertRaises(self.m.DuplicateExecution):
+            self.m._acquire_execution(later, 30000, 20000)
+
+    def test_bonus_transaction_failure_never_submits_order(self):
+        settings = self.m.table.get_item.return_value["Item"]
+        settings["bonusDays"] = [{"date": self.now.strftime("%m-%d"), "amount": 10000}]
+        self.m.execution_table.meta.client.transact_write_items.side_effect = fixtures.ClientError({
+            "Error": {"Code": "TransactionCanceledException"},
+            "CancellationReasons": [{"Code": "ProvisionedThroughputExceeded"}],
+        }, "TransactWriteItems")
+        self.assertEqual(self.m.lambda_handler({}, None)["statusCode"], 500)
+        self.post.assert_not_called()
+        self.assertEqual(self.records, {})
+
+    def test_bonus_only_off_schedule_and_no_orders_while_paused(self):
+        settings = self.m.table.get_item.return_value["Item"]
+        settings.update(frequency="monthly", scheduleDay=self.now.day % 28 + 1, paused=True,
+                        bonusDays=[{"date": self.now.strftime("%m-%d"), "amount": 15000}])
+        self.m.lambda_handler({}, None)
+        self.post.assert_not_called()
+        self.assertEqual(self.records, {})
+        settings["paused"] = False
+        self.m.lambda_handler({}, None)
+        self.post.assert_called_once()
+        self.assertEqual(next(iter(self.history.values()))["requestedAmount"], 15000)
+
+    def test_bonus_leap_year_and_combined_limit(self):
+        when = self.m.datetime(2028, 2, 29, 9, tzinfo=self.m.JST)
+        settings = {"frequency": "weekly", "scheduleDay": when.isoweekday(),
+                    "scheduleTime": 9, "amount": 10000,
+                    "bonusDays": [{"date": "02-29", "amount": 490000}]}
+        self.assertEqual(self.m._scheduled_amount(settings, when), (500000, 490000))
+        self.assertEqual(self.m._scheduled_amount(settings, when.replace(hour=10)), (0, 0))
+        self.assertEqual(self.m._scheduled_amount(settings, when.replace(year=2027, day=28)), (0, 0))
+        settings["amount"] += 1
+        with self.assertRaises(ValueError):
+            self.m._scheduled_amount(settings, when)
 
     def test_dry_run_has_no_purchase_records_locks_or_private_requests(self):
         self.m.DRY_RUN = "true"

@@ -374,6 +374,7 @@ export function MainApp({ signOut }) {
         setSavedSettings({
           revision: data.revision ?? null,
           paused: data.paused === true,
+          bonusDays: data.bonusDays ?? [],
           hasSchedule: data.amount != null && data.frequency != null && data.scheduleTime != null
             && (data.frequency === 'daily' || data.scheduleDay != null),
           amount: data.amount ?? 10000,

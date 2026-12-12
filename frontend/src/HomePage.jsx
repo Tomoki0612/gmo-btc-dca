@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_URL, authFetch } from './api';
-import { fmtYen, fmtBtc, fmtSchedule, fmtTime, nextRun, fmtHistDate } from './schedule';
+import { fmtYen, fmtBtc, fmtSchedule, fmtTime, nextPurchase, describeBonuses, fmtHistDate } from './schedule';
 import { usePortfolio } from './portfolio';
 import { BalanceCard } from './BalanceCard';
 import { SettingsPage } from './SettingsPage';
@@ -42,6 +42,7 @@ function Recent({ history, showHistory, refresh }) {
                 {it.status === 'ok' ? '成功' : it.status === 'pending' ? '要確認' : '失敗'}
               </span>
             </div>
+            {it.bonusAmount > 0 && <div className="dash-note">ボーナス設定分 {fmtYen(it.bonusAmount)}</div>}
             {it.status === 'ok'
               ? <strong>{it.amount != null ? fmtYen(it.amount) : '—'}　{it.btc != null ? fmtBtc(it.btc) : '—'} BTC</strong>
               : <p className="dash-note">{it.reason || '詳細は履歴をご確認ください'}</p>}
@@ -57,10 +58,11 @@ function Plan({ settings, balance, edit, onSaved, busy, setBusy, now }) {
   const [error, setError] = useState('');
   const power = balance.data?.buyingPower;
   const scheduled = hasSchedule && apiConfigured;
+  const next = nextPurchase(settings, now);
   const action = paused ? '再開' : '一時停止';
   const toggle = async () => {
     const message = paused
-      ? '保存済みの設定で積立を再開しますか？\n' + fmtYen(amount) + ' ／ ' + fmtSchedule(frequency, scheduleDay) + ' ' + fmtTime(scheduleTime) + ' JST'
+      ? '保存済みの設定で積立を再開しますか？\n' + fmtYen(amount) + ' ／ ' + fmtSchedule(frequency, scheduleDay) + ' ' + fmtTime(scheduleTime) + ' JST\n毎年のボーナス追加分　' + describeBonuses(settings.bonusDays)
       : '積立を一時停止しますか？ すでに処理中の注文は取り消されません。';
     if (busy || !window.confirm(message)) return;
     setBusy('pause');
@@ -80,9 +82,15 @@ function Plan({ settings, balance, edit, onSaved, busy, setBusy, now }) {
     <>
       <section className="dash-plan">
         <div role="status">{paused ? '積立は一時停止中です' : scheduled ? '次回の積立予定' : '積立の準備'}</div>
-        {hasSchedule && <div className="dash-amount">{fmtYen(amount)} <small>分のBTC</small></div>}
-        {scheduled && !paused && <strong>{nextRun(frequency, scheduleDay, scheduleTime, now)} JST</strong>}
-        {hasSchedule && <div>{fmtSchedule(frequency, scheduleDay)} {fmtTime(scheduleTime)}（日本時間）</div>}
+        {hasSchedule && <div className="dash-amount">{fmtYen(scheduled && !paused ? next.total : amount)} <small>分のBTC</small></div>}
+        {scheduled && !paused && <strong>{next.label} JST</strong>}
+        {scheduled && !paused && next.extra > 0 && (
+          <div>{next.regularAmount > 0 && '通常 ' + fmtYen(next.regularAmount) + ' ＋ '}ボーナス {fmtYen(next.extra)}</div>
+        )}
+        {hasSchedule && <div>通常　{fmtSchedule(frequency, scheduleDay)} {fmtTime(scheduleTime)}（日本時間）</div>}
+        {scheduled && !paused && next.nextBonus && !next.extra && (
+          <div className="dash-bonus">次のボーナス追加分<br />{next.nextBonus}</div>
+        )}
         {!hasSchedule && <p>金額とスケジュールを設定してください。</p>}
         {!apiConfigured && <p>自動購入にはAPIキーの設定が必要です。</p>}
         <div className="dash-actions">
@@ -93,8 +101,8 @@ function Plan({ settings, balance, edit, onSaved, busy, setBusy, now }) {
         </div>
       </section>
       {error && <p role="alert" className="dash-alert">{error}</p>}
-      {!paused && scheduled && power != null && power < amount && (
-        <p className="dash-alert" role="alert">次回の積立に必要な買付余力が {fmtYen(Math.ceil(amount - power))} 不足しています。</p>
+      {!paused && scheduled && power != null && power < next.total && (
+        <p className="dash-alert" role="alert">次回の積立に必要な買付余力が {fmtYen(Math.ceil(next.total - power))} 不足しています。</p>
       )}
     </>
   );

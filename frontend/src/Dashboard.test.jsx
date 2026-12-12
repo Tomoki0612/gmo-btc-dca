@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainApp } from './App';
 import { getHistory, summarize } from './portfolio';
-import { nextRun, fmtHistDate, ymKey } from './schedule';
+import { nextPurchase, bonusError, nextRun, fmtHistDate, ymKey } from './schedule';
 import { HISTORY_URL } from './api';
 
 vi.mock('aws-amplify/auth', async (original) => ({
@@ -107,4 +107,42 @@ test('fees live in the account menu and opening the menu keeps the draft', async
   expect(screen.getByText('送金手数料')).toBeVisible();
   click(/戻る/);
   expect(screen.getByRole('textbox', { name: '積立金額' })).toHaveValue('11,000');
+});
+
+test('yearly bonuses use JST, merge with regular dates, and skip missing leap days', () => {
+  const plan = { amount: 10000, frequency: 'monthly', scheduleDay: 1, scheduleTime: 9,
+    bonusDays: [{ date: '01-01', amount: 30000 }, { date: '12-25', amount: 20000 }] };
+  expect(nextPurchase(plan, '2026-12-24T23:00:00Z')).toMatchObject({
+    label: '12/25(金) 09:00', total: 20000, regularAmount: 0, extra: 20000,
+  });
+  expect(nextPurchase(plan, '2026-12-25T00:00:00Z')).toMatchObject({
+    label: '1/1(金) 09:00', total: 40000, regularAmount: 10000, extra: 30000,
+  });
+  plan.bonusDays = [{ date: '02-29', amount: 2000 }];
+  expect(nextPurchase(plan, '2027-02-28T00:00:00Z').nextBonus).toContain('2028/2/29');
+  expect(nextPurchase(plan, '2027-02-28T00:00:00Z').total).toBe(10000);
+  expect(bonusError([...plan.bonusDays, ...plan.bonusDays], 10000, 'daily')).toContain('複数登録');
+  expect(bonusError(plan.bonusDays, 499000, 'weekly', 3)).toContain('500,000');
+});
+
+test('bonus edits require a valid date, confirmation, and can be removed', async () => {
+  const posts = setup();
+  await screen.findByText('積立の状況');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  click('積立設定');
+  click(/ボーナス日を追加/);
+  expect(screen.getByRole('button', { name: '保存する' })).toBeDisabled();
+  const [month, day] = screen.getAllByRole('combobox');
+  fireEvent.change(month, { target: { value: '06' } });
+  fireEvent.change(day, { target: { value: '25' } });
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '20000' } });
+  click('保存する');
+  expect(confirm.mock.lastCall[0]).toContain('06/25 ¥20,000');
+  expect(posts).toHaveLength(0);
+  click('保存する');
+  await waitFor(() => expect(posts[0]?.bonusDays).toEqual([{ date: '06-25', amount: 20000 }]));
+  await screen.findByText('積立設定を保存しました');
+  click(/ボーナス日 1 を削除/);
+  click('保存する');
+  await waitFor(() => expect(posts[1]?.bonusDays).toEqual([]));
 });

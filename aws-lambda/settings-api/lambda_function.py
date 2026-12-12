@@ -7,7 +7,7 @@ import uuid
 import os
 import urllib.request
 import urllib.error
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
 
 import boto3
@@ -36,7 +36,7 @@ GMO_PUBLIC = "https://api.coin.z.com/public"
 JST = timezone(timedelta(hours=9))
 
 USER_ID = "user1"
-SETTING_FIELDS = {"amount", "frequency", "scheduleDay", "scheduleTime"}
+SETTING_FIELDS = {"amount", "frequency", "scheduleDay", "scheduleTime", "bonusDays"}
 
 FREQ_LABEL = {"daily": "毎日", "weekly": "毎週", "monthly": "毎月"}
 WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"]
@@ -88,6 +88,7 @@ def _public_settings(item, api_configured):
         for key, value in item.items()
         if key not in {"apiKey", "apiSecret"}
     }
+    public["bonusDays"] = item.get("bonusDays", [])
     public["paused"] = item.get("paused", False)
     public["apiConfigured"] = api_configured
     return public
@@ -125,6 +126,36 @@ def _integer(value, label):
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{label}は整数で指定してください")
     return value
+
+
+def _validate_bonuses(rows, amount, frequency, schedule_day):
+    if not isinstance(rows, list):
+        raise ValueError("ボーナス日は配列で指定してください")
+    bonuses = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"date", "amount"}:
+            raise ValueError("ボーナス日の月日と追加金額を指定してください")
+        key = row["date"]
+        try:
+            # Leap year permits February 29. Only an exact MM-DD match runs.
+            target = date.fromisoformat(f"2000-{key}")
+            if key != target.isoformat()[5:]:
+                raise ValueError
+        except ValueError:
+            raise ValueError("ボーナス日は実在する月日をMM-DD形式で指定してください") from None
+        if key in seen:
+            raise ValueError("同じボーナス日は複数登録できません")
+        seen.add(key)
+        value = row["amount"]
+        extra = _integer(decimal_to_num(value) if isinstance(value, Decimal) else value, "追加金額")
+        if not 1000 <= extra <= 500000:
+            raise ValueError("追加金額は1,000〜500,000円で指定してください")
+        # A weekly plan can coincide with this date in a future year.
+        if (frequency != "monthly" or target.day == schedule_day) and amount + extra > 500000:
+            raise ValueError("通常分と追加分が重なる日の合計は500,000円以下にしてください")
+        bonuses.append({"date": key, "amount": extra})
+    return sorted(bonuses, key=lambda row: row["date"])
 
 
 def _validated_settings_patch(body, existing):
@@ -167,6 +198,7 @@ def _validated_settings_patch(body, existing):
         "frequency": frequency,
         "scheduleDay": schedule_day,
         "scheduleTime": schedule_time,
+        "bonusDays": _validate_bonuses(candidate.get("bonusDays", []), amount, frequency, schedule_day),
     }
 
 
@@ -345,6 +377,12 @@ def _diff_and_record(old, new, old_api_configured=False, new_api_configured=Fals
             _fmt_time(new.get("scheduleTime")),
         )
 
+    if old.get("bonusDays", []) != new.get("bonusDays", []):
+        def describe(rows):
+            return "、".join(f"{r['date'].replace('-', '/')} {_fmt_yen(r['amount'])}" for r in rows) or "なし"
+
+        _put_history_change("bonusDays", describe(old.get("bonusDays", [])), describe(new["bonusDays"]))
+
     if old_api_configured != new_api_configured:
         _put_history_change(
             "api",
@@ -389,6 +427,7 @@ def _handle_history(cursor=None):
                 "fee": it.get("fee"),
                 "orderId": it.get("orderId"),
                 "requestedAmount": it.get("requestedAmount"),
+                "bonusAmount": it.get("bonusAmount"),
                 "reason": it.get("reason"),
             })
         elif t == "change":
@@ -542,6 +581,7 @@ def lambda_handler(event, context):
             print(f"diff record failed: {e}")
         return _json_response(200, {
             "message": "saved",
+            "bonusDays": item.get("bonusDays", []),
             "revision": item["revision"],
             "paused": item.get("paused", False),
             "apiConfigured": new_api_configured,

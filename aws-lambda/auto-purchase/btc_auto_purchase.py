@@ -116,6 +116,7 @@ def _put_purchase_history(
     requested_amount=None,
     history_key=None,
     history_at=None,
+    bonus_amount=None,
 ):
     """積立実行の履歴を DynamoDB に記録する。"""
     ts = int(time.time() * 1000)
@@ -139,6 +140,8 @@ def _put_purchase_history(
         item["orderId"] = str(order_id)
     if fee is not None:
         item["fee"] = Decimal(str(fee))
+    if bonus_amount:
+        item["bonusAmount"] = int(bonus_amount)
     if requested_amount is not None:
         item["requestedAmount"] = int(requested_amount)
 
@@ -150,7 +153,7 @@ def _execution_key(now):
     return f"{USER_ID}#{now.strftime('%Y-%m-%dT%H:00%z')}"
 
 
-def _acquire_execution(now, amount=0):
+def _acquire_execution(now, amount=0, bonus=0):
     """Claim one JST schedule slot atomically before any order is submitted."""
     key = _execution_key(now)
     record = {
@@ -162,12 +165,36 @@ def _acquire_execution(now, amount=0):
         "historySk": f"{int(now.timestamp() * 1000):013d}#purchase#{key}",
     }
     try:
-        execution_table.put_item(
-            Item=record,
-            ConditionExpression="attribute_not_exists(executionKey)",
-        )
+        if bonus:
+            record["bonusAmount"] = bonus
+            # Protect the bonus even if the configured hour changes later today.
+            # This guard has no historySk, so reconciliation never treats it as an order.
+            guard = {
+                "executionKey": f"{USER_ID}#bonus#{now.date().isoformat()}",
+                "expiresAt": record["expiresAt"],
+                "status": "bonus_guard",
+            }
+            # Claim both keys together. A failed write must not leave a day reserved.
+            execution_table.meta.client.transact_write_items(TransactItems=[
+                {"Put": {
+                    "TableName": execution_table.name,
+                    "Item": item,
+                    "ConditionExpression": "attribute_not_exists(executionKey)",
+                }}
+                for item in (record, guard)
+            ])
+        else:
+            execution_table.put_item(
+                Item=record,
+                ConditionExpression="attribute_not_exists(executionKey)",
+            )
     except ClientError as e:
-        if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+        code = e.response.get("Error", {}).get("Code")
+        duplicate = code == "TransactionCanceledException" and any(
+            reason.get("Code") == "ConditionalCheckFailed"
+            for reason in e.response.get("CancellationReasons", [])
+        )
+        if duplicate or code == "ConditionalCheckFailedException":
             raise DuplicateExecution(key) from e
         raise
     return record
@@ -224,6 +251,29 @@ def _validate_purchase_settings(settings):
         schedule_day = None
 
     return amount, frequency, schedule_day, schedule_time
+
+
+def _scheduled_amount(settings, now):
+    amount, frequency, day, hour = _validate_purchase_settings(settings)
+    if now.hour != hour:
+        return 0, 0
+    regular = (frequency == "daily"
+               or (frequency == "weekly" and now.isoweekday() == day)
+               or (frequency == "monthly" and now.day == day))
+    matches = [row["amount"] for row in settings.get("bonusDays", [])
+               if row["date"] == now.strftime("%m-%d")]
+    bonus = 0
+    if matches:
+        value = matches[0]
+        if (len(matches) != 1 or not isinstance(value, (int, Decimal))
+                or value != int(value) or not 1000 <= value <= 500000):
+            raise ValueError("ボーナス設定が不正です")
+        bonus = int(value)
+    total = (amount if regular else 0) + bonus
+    if total > 500000:
+        raise ValueError("積立合計が500,000円を超えています")
+    return total, bonus
+
 
 # SNSクライアントの初期化
 sns = boto3.client('sns', region_name='ap-northeast-1', config=AWS_CONFIG)
@@ -475,6 +525,7 @@ def _record_history(record, status, order_id=None, execution=None, reason=None):
         amount_jpy=amount,
         order_id=order_id,
         requested_amount=record["requestedAmount"],
+        bonus_amount=record.get("bonusAmount"),
         history_key=record["historySk"],
         history_at=record["startedAt"],
         reason=reason,
@@ -507,6 +558,7 @@ def _notify_result(record, subject, message):
 
 
 def _success_message(record, order_id, btc, actual_amount):
+    bonus_info = f"（うちボーナス設定分 ¥{record['bonusAmount']:,}）" if record.get("bonusAmount") else ""
     balance_info = ""
     if _remaining_seconds() > 50:
         try:
@@ -517,7 +569,7 @@ def _success_message(record, order_id, btc, actual_amount):
             print(f"購入後の残高取得をスキップ: {e}")
     return (
         f"BTC積立が成功しました\n\n日時: {record['startedAt']}\n"
-        f"設定金額: ¥{record['requestedAmount']:,}\n購入数量: {btc} BTC\n"
+        f"設定金額: ¥{record['requestedAmount']:,}{bonus_info}\n購入数量: {btc} BTC\n"
         f"約定金額（手数料込み）: ¥{actual_amount:,.0f}\n注文ID: {order_id}{balance_info}"
     )
 
@@ -627,14 +679,10 @@ def lambda_handler(event, context):
             raise ValueError("設定が見つかりません")
         if settings.get("paused", False) is not False:
             return {"statusCode": 200, "body": "スキップ（積立一時停止中）"}
-        investment_amount, frequency, schedule_day, schedule_time = _validate_purchase_settings(settings)
         now = datetime.now(JST)
-        if now.hour != schedule_time:
-            return {"statusCode": 200, "body": "スキップ（時間外）"}
-        if frequency == "weekly" and now.weekday() + 1 != schedule_day:
-            return {"statusCode": 200, "body": "スキップ（曜日外）"}
-        if frequency == "monthly" and now.day != schedule_day:
-            return {"statusCode": 200, "body": "スキップ（日付外）"}
+        investment_amount, bonus = _scheduled_amount(settings, now)
+        if not investment_amount:
+            return {"statusCode": 200, "body": "スキップ（積立対象外）"}
 
         global API_KEY, API_SECRET
         API_KEY, API_SECRET = _get_api_credentials(settings)
@@ -655,7 +703,7 @@ def lambda_handler(event, context):
 
         if _remaining_seconds() < 55:
             raise ExecutionBudgetExceeded("注文と記録に必要な実行時間が不足しています")
-        record = _acquire_execution(now, investment_amount)
+        record = _acquire_execution(now, investment_amount, bonus)
         # This must succeed before the POST. Even a hard Lambda timeout then leaves
         # a visible pending row and enough metadata for later reconciliation.
         _record_history(record, "pending", reason="注文処理中です。結果が未確定のため再注文しないでください")
