@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainApp } from './App';
-import { getHistory, summarize, estimateProfit } from './portfolio';
+import { getHistory, summarize } from './portfolio';
 import { nextRun, fmtHistDate, ymKey } from './schedule';
 import { HISTORY_URL } from './api';
 
@@ -43,14 +43,12 @@ test('never report incomplete totals on a pagination failure', async () => {
   await expect(getHistory()).rejects.toThrow('履歴');
 });
 
-test('weighted average uses actual successful purchases and requires a valid market price', () => {
+test('weighted average uses actual successful purchases', () => {
   const stats = summarize([success, { ...success, amount: 26000, btc: 0.002 },
     { ...success, status: 'pending' }, { ...success, status: 'failed' },
     { ...success, orderId: 'DRY_RUN' }, { type: 'change' }]);
   expect(stats.average).toBe(12000000);
-  expect(estimateProfit(stats, 11000000)).toBe(-3000);
-  expect(estimateProfit(stats, null)).toBeNull();
-  expect(estimateProfit(summarize([]), 1)).toBeNull();
+  expect(summarize([]).average).toBeNull();
   expect(summarize([{ ...success, btc: null }])).toBeNull();
 });
 
@@ -77,7 +75,8 @@ const click = name => fireEvent.click(screen.getByRole('button', { name }));
 test('warns about spot buying power, confirms pause/resume independently from a draft', async () => {
   const posts = setup();
   expect(await screen.findByText(/¥7,000 不足/)).toBeVisible();
-  expect(await screen.findByText('+¥2,000')).toBeVisible();
+  expect(await screen.findByText('¥10,000,000')).toBeVisible();
+  expect(screen.queryByText(/評価損益/)).not.toBeInTheDocument();
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
   click('積立を一時停止');
   expect(posts).toHaveLength(0);

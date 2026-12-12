@@ -16,11 +16,6 @@ export function summarize(items) {
   return { count, totalJpy, totalBtc, average: sats ? Math.round(totalJpy / totalBtc) : null };
 }
 
-export function estimateProfit(stats, rate) {
-  if (!stats?.count || !(rate > 0)) return null;
-  return Math.round(stats.totalBtc * rate) - stats.totalJpy;
-}
-
 export async function getHistory(signal) {
   const items = [];
   let cursor;

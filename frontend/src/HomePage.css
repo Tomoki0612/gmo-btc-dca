@@ -43,10 +43,8 @@
 .dash-purchase { padding: 13px 0; border-top: 1px solid var(--border-soft); font-size: 14px; overflow-wrap: anywhere; }
 .dash-purchase time, .performance dt, .dash-note { color: var(--text-dim); font-size: 13px; }
 .dash-purchase strong { display: block; margin-top: 6px; }
-.performance dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.performance dl { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 0; }
 .performance dd { margin: 4px 0 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
-.performance [data-sign="1"] { color: var(--green); }
-.performance [data-sign="-1"] { color: var(--red); }
 .dash-note { line-height: 1.6; margin: 8px 0; }
 .dashboard .text-btn, .hist-main .text-btn { color: var(--text-dim); min-height: 44px; }
 .dashboard .refresh-btn { min-height: 36px; }
@@ -55,7 +53,9 @@
   .dash-grid { grid-template-columns: minmax(0, 1fr); }
   .dash-plan { padding: 20px; background-position: right top; background-size: auto 52%; }
   .dash-actions .btn { padding: 10px 12px; font-size: 13px; }
-  .performance dd { font-size: 15px; }
+  .performance dl { grid-template-columns: 1fr; }
+  .performance dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .performance dd { margin: 0 0 0 auto; font-size: 15px; }
 }
 @media (max-width: 440px) {
   .dash-plan { background-size: 34% auto; }
@@ -63,7 +63,6 @@
 }
 @media (max-width: 360px) {
   .dash-plan { background-image: none; }
-  .performance dl { grid-template-columns: 1fr; }
 }
 .dashboard .balance-row__amount { overflow-wrap: anywhere; }
 .dashboard .balance-row { gap: 8px; flex-wrap: wrap; }

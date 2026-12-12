@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_URL, authFetch } from './api';
 import { fmtYen, fmtBtc, fmtSchedule, fmtTime, nextRun, fmtHistDate } from './schedule';
-import { usePortfolio, estimateProfit } from './portfolio';
+import { usePortfolio } from './portfolio';
 import { BalanceCard } from './BalanceCard';
 import { SettingsPage } from './SettingsPage';
 import { HistoryPage } from './HistoryPage';
 import './HomePage.css';
 
-function Performance({ stats, rate }) {
-  const profit = estimateProfit(stats, rate);
+function Performance({ stats }) {
   return (
     <section className="field-card performance">
       <h2>積立実績</h2>
@@ -16,13 +15,7 @@ function Performance({ stats, rate }) {
         <div><dt>投入額</dt><dd>{fmtYen(stats.totalJpy)}</dd></div>
         <div><dt>購入数量</dt><dd>{fmtBtc(stats.totalBtc)} BTC</dd></div>
         <div><dt>平均取得単価 / BTC</dt><dd>{stats.count ? fmtYen(stats.average) : '—'}</dd></div>
-        <div><dt>評価損益（参考）</dt>
-          <dd data-sign={Math.sign(profit)}>
-            {profit == null ? '—' : (profit > 0 ? '+' : profit < 0 ? '−' : '') + fmtYen(Math.abs(profit))}
-          </dd>
-        </div>
       </dl>
-      <p className="dash-note">積立で購入した全BTCを保有し続けた場合の試算です。売却・入出金は反映しません。</p>
     </section>
   );
 }
@@ -165,7 +158,7 @@ export function HomePage({ active, savedSettings, onNavigate, onSaved }) {
               refresh={refresh} onSetup={() => onNavigate('api')} />
             <Recent history={history} refresh={refresh} showHistory={() => setTab('history')} />
           </div>
-          {history.stats && <Performance stats={history.stats} rate={balance.data?.btcJpyRate} />}
+          {history.stats && <Performance stats={history.stats} />}
         </main>
       )}
       <div hidden={tab !== 'settings'}>
