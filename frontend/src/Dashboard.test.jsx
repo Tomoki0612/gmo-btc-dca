@@ -52,7 +52,7 @@ test('weighted average uses actual successful purchases', () => {
   expect(summarize([{ ...success, btc: null }])).toBeNull();
 });
 
-function setup() {
+function setup(settings = {}, postResponse) {
   const posts = [];
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
     if (url.endsWith('/balance')) return response({
@@ -62,15 +62,62 @@ function setup() {
     if (options.method === 'POST') {
       const body = JSON.parse(options.body);
       posts.push(body);
+      if (postResponse) return postResponse(body);
       return response({ ...body, revision: 'v' + posts.length });
     }
-    return response({ apiConfigured: true, frequency: 'monthly', amount: 10000, scheduleTime: 9, scheduleDay: 1 });
+    return response({ apiConfigured: true, frequency: 'monthly', amount: 10000, scheduleTime: 9, scheduleDay: 1, ...settings });
   }));
   render(<MainApp />);
   return posts;
 }
 
 const click = name => fireEvent.click(screen.getByRole('button', { name }));
+
+test('reminders default to both dates and save independently of an unsaved plan', async () => {
+  const posts = setup();
+  await screen.findByText('積立の状況');
+  click('積立設定');
+  const three = screen.getByRole('checkbox', { name: '3日前' });
+  const one = screen.getByRole('checkbox', { name: '前日' });
+  expect(three).toBeChecked();
+  expect(one).toBeChecked();
+  click('増やす');
+  fireEvent.click(three);
+  click('ホーム');
+  click('積立設定');
+  expect(three).not.toBeChecked();
+  click('通知設定を保存');
+  await screen.findByText('通知設定を保存しました');
+  expect(posts).toEqual([{ balanceReminderDays: [1], revision: null }]);
+  expect(screen.getByRole('textbox', { name: '積立金額' })).toHaveValue('11,000');
+  fireEvent.click(one);
+  click('通知設定を保存');
+  await waitFor(() => expect(posts[1]).toEqual({ balanceReminderDays: [], revision: 'v1' }));
+  await screen.findByText('通知設定を保存しました');
+  click('保存する');
+  await waitFor(() => expect(posts[2]).toMatchObject({ amount: 11000, revision: 'v2' }));
+  expect(posts[2]).not.toHaveProperty('balanceReminderDays');
+});
+
+test('both off survives reload, discard, and a rejected save', async () => {
+  const posts = setup({ balanceReminderDays: [], revision: 'v0', paused: true },
+    () => ({ ok: false, json: async () => ({ message: '設定が変更されました' }) }));
+  await screen.findByText('積立は一時停止中です');
+  click('積立設定');
+  const three = screen.getByRole('checkbox', { name: '3日前' });
+  expect(three).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '前日' })).not.toBeChecked();
+  fireEvent.click(three);
+  click('元に戻す');
+  expect(three).not.toBeChecked();
+  fireEvent.click(three);
+  click('通知設定を保存');
+  expect(await screen.findByText('設定が変更されました')).toBeVisible();
+  expect(posts).toEqual([{ balanceReminderDays: [3], revision: 'v0' }]);
+  expect(screen.queryByText('通知設定を保存しました')).toBeNull();
+  click('ホーム');
+  expect(screen.getByText('積立は一時停止中です')).toBeVisible();
+});
 
 test('warns about spot buying power, confirms pause/resume independently from a draft', async () => {
   const posts = setup();

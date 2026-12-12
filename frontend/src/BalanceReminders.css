@@ -1,0 +1,27 @@
+.reminders { min-width: 0; }
+.reminders h2 { font-size: 16px; margin: 0; }
+.reminders-channel { color: var(--text-dim); font-size: 13px; }
+.reminders p { margin: 0; font-size: 13px; color: var(--text-dim); line-height: 1.7; }
+.reminders-days, .reminders-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.reminders-days { margin: 16px 0 12px; }
+.reminders-days label {
+  flex: 1 0 88px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.reminders-days label[data-selected="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.reminders-days input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+.reminders-actions { margin-top: 16px; justify-content: flex-end; }
+.reminders-actions .btn { flex: 1 0 auto; }

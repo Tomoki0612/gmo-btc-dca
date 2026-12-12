@@ -1,6 +1,7 @@
 import json
 import hmac
 import hashlib
+import math
 import time
 import uuid
 import requests
@@ -52,6 +53,8 @@ DISCORD_WEBHOOK_PARAMETER = os.environ.get(
 
 USER_ID = "user1"
 BTC_ORDER_STEP = Decimal("0.00001")
+REMINDER_HOUR_JST = 9
+DEFAULT_REMINDER_DAYS = (3, 1)
 
 
 class DuplicateExecution(Exception):
@@ -285,8 +288,8 @@ def _log_notification_error(channel, error):
     print(f"{channel}通知送信エラー: {type(error).__name__}{detail}")
 
 
-def send_notification(subject, message):
-    """Discordへ通知し、送信できない場合だけSNSメールへフォールバックする。"""
+def send_notification(subject, message, *, discord_only=False):
+    """購入結果はDiscord送信失敗時にSNSへ転送し、不足通知はDiscordだけに送る。"""
     try:
         webhook_url = _get_secure_parameter(DISCORD_WEBHOOK_PARAMETER)
         if webhook_url:
@@ -310,9 +313,12 @@ def send_notification(subject, message):
             response.raise_for_status()
             print("Discord通知送信成功")
             return True
-        print("Discord Webhookが未設定のため、メール通知へフォールバックします")
+        print("Discord Webhookが未設定です")
     except Exception as e:
         _log_notification_error("Discord", e)
+
+    if discord_only:
+        return False
 
     if not SNS_TOPIC_ARN:
         print("SNS_TOPIC_ARNが設定されていないため、フォールバック通知をスキップします")
@@ -357,21 +363,19 @@ def get_account_balance():
         response_data = res.json()
         
         if response_data.get('status') != 0:
-            error_msg = f"残高取得エラー: {response_data.get('messages', '不明なエラー')}"
-            print(error_msg)
+            print("現物買付余力を取得できませんでした")
             return None
         
         # 現物買付余力を取得（旧API応答との互換性のためavailableAmountへフォールバック）
-        available_amount = float(
-            response_data['data'].get(
-                'availableAmountForSpot',
-                response_data['data'].get('availableAmount', 0),
-            )
-        )
-        return available_amount
+        data = response_data['data']
+        value = data.get('availableAmountForSpot', data.get('availableAmount'))
+        if value is None or isinstance(value, bool):
+            return None
+        amount = float(value)
+        return amount if math.isfinite(amount) else None
         
     except Exception as e:
-        print(f"残高取得エラー: {str(e)}")
+        print(f"現物買付余力の取得エラー: {type(e).__name__}")
         return None
 
 def get_btc_price():
@@ -574,6 +578,58 @@ def _success_message(record, order_id, btc, actual_amount):
     )
 
 
+def _remind_if_short(settings, now):
+    """Check each selected JST date against current spot buying power, without ordering."""
+    if (now.hour != REMINDER_HOUR_JST or settings.get("paused", False) is not False
+            or DRY_RUN == "true" or _remaining_seconds() <= 55):
+        return
+    days = settings.get("balanceReminderDays", DEFAULT_REMINDER_DAYS)
+    if not days or "scheduleTime" not in settings:
+        return
+    _, _, _, hour = _validate_purchase_settings(settings)
+    planned = []
+    for lead in reversed(DEFAULT_REMINDER_DAYS):
+        if lead not in days:
+            continue
+        target = (now + timedelta(days=lead)).replace(hour=hour, minute=0, second=0, microsecond=0)
+        total, bonus = _scheduled_amount(settings, target)
+        if total:
+            planned.append((lead, target, total, bonus))
+    if not planned:
+        return
+
+    power = get_account_balance()
+    if power is None or not math.isfinite(power):
+        return
+    lines = []
+    for lead, target, total, bonus in planned:
+        if power >= total:
+            continue
+        label = "明日" if lead == 1 else "3日後"
+        extra = f"（うちボーナス ¥{bonus:,}）" if bonus else ""
+        lines.append(f"{label} {target:%Y/%m/%d %H:%M} JST\n"
+                     f"積立予定 ¥{total:,}{extra}　不足 ¥{math.ceil(total - power):,}")
+    if not lines:
+        return
+
+    # One combined message per JST date. No historySk: never reconcile this as an order.
+    try:
+        execution_table.put_item(
+            Item={"executionKey": f"{USER_ID}#balance-reminder#{now.date().isoformat()}",
+                  "status": "balance_reminder", "expiresAt": int(now.timestamp()) + 7 * 86400},
+            ConditionExpression="attribute_not_exists(executionKey)",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return
+        raise
+    send_notification(
+        subject="BTC積立｜現物買付余力が不足しています",
+        message="\n\n".join(lines) + "\n\nGMOコインで現物買付余力をご確認ください。",
+        discord_only=True,
+    )
+
+
 def _reconcile_pending():
     """Recover stale executions without ever submitting an order."""
     if DRY_RUN == "true":
@@ -656,6 +712,11 @@ def _reconcile_pending():
         if not page.get("LastEvaluatedKey"):
             break
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    # Order recovery has priority. A reminder failure must never change an order's status.
+    try:
+        _remind_if_short(settings, datetime.now(JST))
+    except Exception as exc:
+        _log_notification_error("買付余力", exc)
     return {"statusCode": 200, "body": "注文照合完了"}
 
 

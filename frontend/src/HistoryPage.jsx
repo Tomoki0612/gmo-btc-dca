@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { fmtYen, fmtBtc, fmtHistDate, fmtDateShort, fmtTimeShort, ymKey } from './schedule';
 
-const FIELD_LABEL = { bonusDays: 'ボーナス日', paused: '積立状態', time: '積立時間', amount: '積立金額', schedule: 'スケジュール', api: 'API設定' };
+const FIELD_LABEL = {
+  balanceReminderDays: '買付余力の不足通知', bonusDays: 'ボーナス日', paused: '積立状態',
+  time: '積立時間', amount: '積立金額', schedule: 'スケジュール', api: 'API設定',
+};
 
 function HistoryItem({ item }) {
   const { day, wd } = fmtDateShort(item.at);

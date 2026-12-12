@@ -103,6 +103,108 @@ class PurchaseRecoveryTest(unittest.TestCase):
     def reconcile(self):
         return self.m.lambda_handler({"action": "reconcile"}, None)
 
+    def test_reconcile_sends_once_per_jst_date_without_order_or_history(self):
+        settings = self.m.table.get_item.return_value["Item"]
+        settings.update(frequency="monthly", scheduleDay=1, scheduleTime=0,
+                        bonusDays=[{"date": "01-01", "amount": Decimal(5000)}])
+        self.balance.return_value = 10999.5
+        start = self.m.datetime(2026, 12, 29, 9, 5, tzinfo=self.m.JST)
+        with patch.object(self.m, "datetime", wraps=self.m.datetime) as clock:
+            for delta in (0, 0, 1, 2, 2):
+                clock.now.return_value = start + timedelta(days=delta)
+                self.assertEqual(self.reconcile()["statusCode"], 200)
+            clock.now.assert_called_with(self.m.JST)
+        self.assertEqual(self.notify.call_count, 2)
+        for call, lead in zip(self.notify.call_args_list, ["3日後", "明日"]):
+            self.assertTrue(call.kwargs["discord_only"])
+            self.assertIn(lead + " 2027/01/01 00:00 JST", call.kwargs["message"])
+            self.assertIn("¥15,000", call.kwargs["message"])
+            self.assertIn("不足 ¥4,001", call.kwargs["message"])
+        self.assertEqual(len(self.records), 2)
+        self.assertTrue(all("historySk" not in r and "expiresAt" in r for r in self.records.values()))
+        self.assertEqual(self.history, {})
+        self.post.assert_not_called()
+        self.wait.assert_not_called()
+
+    def test_reminder_choice_and_bonus_only_leap_date(self):
+        now = self.m.datetime(2028, 2, 26, 9, 5, tzinfo=self.m.JST)
+        settings = dict(amount=10000, frequency="monthly", scheduleDay=15, scheduleTime=22,
+                        bonusDays=[{"date": "02-29", "amount": 2000}], balanceReminderDays=[1])
+        self.m._remind_if_short(settings, now)
+        self.balance.assert_not_called()
+        settings["balanceReminderDays"] = [Decimal(3)]
+        self.balance.return_value = 0
+        self.m._remind_if_short(settings, now)
+        self.notify.assert_called_once()
+        msg = self.notify.call_args.kwargs["message"]
+        self.assertIn("2028/02/29 22:00", msg)
+        self.assertIn("不足 ¥2,000", msg)
+        self.assertNotIn("12,000", msg)
+
+    def test_no_shortage_message_after_deposit_or_if_power_unknown(self):
+        now = self.m.datetime(2026, 12, 25, 9, 5, tzinfo=self.m.JST)
+        settings = dict(amount=10000, frequency="weekly", scheduleDay=1, scheduleTime=12)
+        for value in [None, float("nan"), float("inf"), 10000, 10001]:
+            self.balance.return_value = value
+            self.m._remind_if_short(settings, now)
+        self.assertFalse(self.records)
+        self.balance.return_value = 9000
+        self.m._remind_if_short(settings, now)
+        self.balance.return_value = 10000
+        self.m._remind_if_short(settings, now + timedelta(days=2))
+        self.notify.assert_called_once()
+        self.assertIn("3日後", self.notify.call_args.kwargs["message"])
+
+    def test_disabled_paused_and_off_hour_skip_balance_lookup(self):
+        now = self.m.datetime(2026, 12, 25, 9, 5, tzinfo=self.m.JST)
+        settings = dict(amount=10000, frequency="daily", scheduleTime=9)
+        for options in (dict(paused=True), dict(balanceReminderDays=[]), dict(frequency="monthly", scheduleDay=5)):
+            self.m._remind_if_short({**settings, **options}, now)
+        self.m._remind_if_short(settings, now.replace(hour=8))
+        self.m._remind_if_short(settings, now.replace(hour=10))
+        self.m.DRY_RUN = "true"
+        self.m._remind_if_short(settings, now)
+        self.balance.assert_not_called()
+        self.notify.assert_not_called()
+
+    def test_two_underfunded_dates_share_one_message(self):
+        now = self.m.datetime(2026, 12, 25, 9, 5, tzinfo=self.m.JST)
+        settings = dict(amount=10000, frequency="daily", scheduleTime=18)
+        self.balance.return_value = 100
+        self.m._remind_if_short(settings, now)
+        self.notify.assert_called_once()
+        msg = self.notify.call_args.kwargs["message"]
+        self.assertIn("明日 2026/12/26", msg)
+        self.assertIn("3日後 2026/12/28", msg)
+        self.balance.assert_called_once()
+
+    def test_reminder_failure_cannot_create_an_order_or_fail_reconciliation(self):
+        with patch.object(self.m, "_remind_if_short", side_effect=RuntimeError("SENSITIVE")), patch("builtins.print") as log:
+            self.assertEqual(self.reconcile()["statusCode"], 200)
+            self.assertNotIn("SENSITIVE", str(log.call_args_list))
+        self.post.assert_not_called()
+        self.assertFalse(self.history)
+        self.assertFalse(self.records)
+
+    def test_reminder_requires_a_lock_and_does_not_retry_an_ambiguous_delivery(self):
+        now = self.m.datetime(2026, 12, 25, 9, 5, tzinfo=self.m.JST)
+        settings = dict(amount=10000, frequency="daily", scheduleTime=18, balanceReminderDays=[1])
+        self.balance.return_value = 0
+        self.m.execution_table.put_item.side_effect = RuntimeError("unavailable")
+        with self.assertRaises(RuntimeError):
+            self.m._remind_if_short(settings, now)
+        self.notify.assert_not_called()
+        self.m.execution_table.put_item.side_effect = self.put_execution
+        self.notify.return_value = False
+        for _ in range(2):
+            self.m._remind_if_short(settings, now)
+        self.notify.assert_called_once()
+        self.assertNotIn("3日後", self.notify.call_args.kwargs["message"])
+        self.assertEqual(self.m.execution_table.put_item.call_args.kwargs["ConditionExpression"],
+                         "attribute_not_exists(executionKey)")
+        self.assertFalse(self.history)
+        self.post.assert_not_called()
+
     def test_bonus_merges_into_one_order_and_survives_reconciliation(self):
         settings = self.m.table.get_item.return_value["Item"]
         settings["bonusDays"] = [{"date": self.now.strftime("%m-%d"), "amount": Decimal(20000)}]
