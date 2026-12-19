@@ -65,7 +65,23 @@ def migrate(path, data):
             )
         db.execute("DELETE FROM history")
         seen = set()
-        allowed = ["id", "type", "at", "field", "before", "after", "status", "amount", "btc", "rate", "fee", "orderId", "requestedAmount", "bonusAmount", "reason"]
+        allowed = [
+            "id",
+            "type",
+            "at",
+            "field",
+            "before",
+            "after",
+            "status",
+            "amount",
+            "btc",
+            "rate",
+            "fee",
+            "orderId",
+            "requestedAmount",
+            "bonusAmount",
+            "reason",
+        ]
         for raw in data["items"]:
             row = {k: raw[k] for k in allowed if k in raw}
             if row.get("orderId") == "DRY_RUN":

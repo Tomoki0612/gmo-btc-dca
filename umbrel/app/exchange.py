@@ -72,16 +72,35 @@ class Exchange:
             raise ValueError
         return price
 
-    def buy(self, size):
+    def buy(self, size, client_id):
         value = self.private(
             "/v1/order",
             body=dict(
-                symbol="BTC", side="BUY", executionType="MARKET", size=format(size, "f")
+                clientOrderId=client_id,
+                symbol="BTC",
+                side="BUY",
+                executionType="MARKET",
+                size=format(size, "f"),
             ),
         )
         if not str(value).isdigit() or int(value) <= 0:
             raise ValueError
         return str(value)
+
+    def recover(self, client_id):
+        # Never send a new order to resolve a lost response.
+        rows = self.private("/v1/orders", {"clientOrderId": client_id})["list"]
+        if len(rows) != 1:
+            return None
+        order = rows[0]
+        if (
+            order.get("clientOrderId") != client_id
+            or order.get("symbol") != "BTC"
+            or order.get("side") != "BUY"
+            or not str(order.get("orderId")).isdigit()
+        ):
+            return None
+        return str(order["orderId"])
 
     def lookup(self, oid):
         order = next(
@@ -96,7 +115,7 @@ class Exchange:
         filled = D(order["executedSize"])
         if filled == 0 and order["status"] != "EXECUTED":
             return dict(status="failed", reason="未約定で終了")
-        rows = self.private("/v1/executions", {"orderId": oid, "count": 100})["list"]
+        rows = self.private("/v1/executions", {"orderId": oid})["list"]
         if len({r["executionId"] for r in rows}) != len(rows) or any(
             str(r["orderId"]) != oid for r in rows
         ):
