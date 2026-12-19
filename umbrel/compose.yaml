@@ -1,0 +1,18 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: umbrel/Dockerfile
+    image: tsumibit-local:0.1.0
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    ports: ["127.0.0.1:18791:8000"]
+    volumes:
+      - ./data:/data
+      - ./keys:/keys:ro
+    restart: unless-stopped
+    stop_grace_period: 60s
