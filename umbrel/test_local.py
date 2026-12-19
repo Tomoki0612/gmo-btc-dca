@@ -344,3 +344,17 @@ class Local(unittest.TestCase):
             self.assertTrue(plan(db)["paused"])
             self.assertEqual(db.execute("SELECT status FROM slots").fetchone()[0], "ok")
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_trial_has_no_credentials(self):
+        from app.offline import Exchange as Offline
+
+        (self.root / "gmo.json").write_text("invalid")
+        (self.root / "enable-live").write_text("ENABLE REAL ORDERS")
+        with patch("app.server.Exchange", Offline):
+            trial = create(self.path, None)
+        with TestClient(trial) as c:
+            self.assertEqual(c.get("/health").json(), {"ok": True, "trial": True})
+            self.assertEqual(c.get("/api/settings").status_code, 401)
+        self.assertFalse(hasattr(Offline(), "buy"))
+        with self.assertRaises(RuntimeError):
+            Offline(("dummy", "dummy"))

@@ -55,23 +55,27 @@ def authenticate(db, password, code):
 
 def create(path, secret_dir, static=None):
     init(path)
-    keyfile = secret_dir / "gmo.json"
-    credentials = None
-    if keyfile.exists():
-        keys = json.loads(keyfile.read_text())
-        credentials = keys["apiKey"], keys["apiSecret"]
-        if not all(isinstance(x, str) and x.strip() for x in credentials):
-            raise ValueError("鍵の設定が不正です")
-    flag = secret_dir / "enable-live"
-    live = flag.exists() and flag.read_text().strip() == "ENABLE REAL ORDERS"
-    if live and not credentials:
-        raise ValueError("本番用の鍵がありません")
-    hook = secret_dir / "discord"
-    webhook = hook.read_text().strip() if hook.exists() else None
-    if webhook and not re.fullmatch(
-        r"https://discord\.com/api/webhooks/[0-9]+/[\w.-]+", webhook
-    ):
-        raise ValueError("通知先が不正です")
+    simulation = secret_dir is None
+    live = False
+    webhook = credentials = None
+    if not simulation:
+        keyfile = secret_dir / "gmo.json"
+        credentials = None
+        if keyfile.exists():
+            keys = json.loads(keyfile.read_text())
+            credentials = keys["apiKey"], keys["apiSecret"]
+            if not all(isinstance(x, str) and x.strip() for x in credentials):
+                raise ValueError("鍵の設定が不正です")
+        flag = secret_dir / "enable-live"
+        live = flag.exists() and flag.read_text().strip() == "ENABLE REAL ORDERS"
+        if live and not credentials:
+            raise ValueError("本番用の鍵がありません")
+        hook = secret_dir / "discord"
+        webhook = hook.read_text().strip() if hook.exists() else None
+        if webhook and not re.fullmatch(
+            r"https://discord\.com/api/webhooks/[0-9]+/[\w.-]+", webhook
+        ):
+            raise ValueError("通知先が不正です")
     with transaction(path) as db:
         # Restoring a DB or switching modes must never arm trading.
         s = plan(db)
@@ -120,7 +124,7 @@ def create(path, secret_dir, static=None):
 
     @app.get("/health")
     def health():
-        return {"ok": True}
+        return {"ok": True, "trial": simulation}
 
     @app.post("/api/login")
     def login(body: Login):
@@ -184,6 +188,8 @@ def create(path, secret_dir, static=None):
 
     @app.get("/api/balance")
     def balance():
+        if simulation:
+            return {"configured": False}
         try:
             result = client.balance() if credentials else {"configured": False}
             return dict(result, btcJpyRate=client.quote(), updatedAt=now().isoformat())
@@ -198,3 +204,8 @@ def create(path, secret_dir, static=None):
 def factory():
     os.umask(0o077)
     return create(Path("/data/tsumi.db"), Path("/keys"), "/ui")
+
+def trial_factory():
+    """Separate storage and no credentials, regardless of environment or mounts."""
+    os.umask(0o077)
+    return create(Path("/data/tsumi.db"), None, "/ui")

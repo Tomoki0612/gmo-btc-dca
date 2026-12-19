@@ -8,3 +8,4 @@ store/tsumibit-dca/data/**
 !store/tsumibit-dca/data/db/
 !store/tsumibit-dca/data/keys/
 !store/tsumibit-dca/data/*/.gitkeep
+trial-data/

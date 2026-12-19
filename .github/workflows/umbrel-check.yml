@@ -27,5 +27,15 @@ jobs:
           docker compose -f umbrel/compose.yaml up --build --wait --wait-timeout 120
           curl --fail --silent http://127.0.0.1:18791/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18791/api/settings)" = 401
+      - name: Verify the isolated trial (no exchange client)
+        run: |
+          mkdir -p umbrel/trial-data
+          sudo chown 1000:1000 umbrel/trial-data
+          docker compose -f umbrel/trial.yaml up --build -d --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:18792/health | grep -q '"trial":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18792/api/settings)" = 401
+          docker compose -f umbrel/trial.yaml exec -T web python -c 'from app.exchange import Exchange; assert not hasattr(Exchange, "buy")'
+      - if: always()
+        run: docker compose -f umbrel/trial.yaml down
       - if: always()
         run: docker compose -f umbrel/compose.yaml down
