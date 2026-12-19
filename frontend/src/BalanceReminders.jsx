@@ -46,9 +46,9 @@ export function BalanceReminders({ savedSettings, onSaved, busy, setBusy }) {
     <section className="field-card reminders" data-changed={changed} aria-labelledby="reminders-title">
       <header className="field-card__head">
         <h2 id="reminders-title">買付余力の不足通知</h2>
-        <span className="reminders-channel">Discord</span>
+        <span className="reminders-channel">{savedSettings.live === false ? '試算中・通知なし' : savedSettings.discord === false ? 'アプリ内' : 'Discord'}</span>
       </header>
-      <p>朝9時5分ごろ（日本時間）に、ボーナス分を含む積立予定額に現物買付余力が足りない場合だけお知らせします。</p>
+      <p>{typeof savedSettings.live === 'boolean' ? '朝9時' : '朝9時5分'}ごろ（日本時間）に、ボーナス分を含む積立予定額に現物買付余力が足りない場合だけお知らせします。</p>
       <div className="reminders-days" role="group" aria-label="積立日までの通知タイミング">
         {choices.map(day => (
           <label key={day} data-selected={days.includes(day)}>

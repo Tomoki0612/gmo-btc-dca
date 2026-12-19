@@ -358,6 +358,7 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
     }
   };
 
+  const local = typeof savedSettings.live === "boolean";
   const apiConfigured = !!savedSettings?.apiConfigured;
 
   return (
@@ -406,17 +407,17 @@ export function SettingsPage({ savedSettings, onNavigate, onSaved, headingRef, b
           currentDisplay={
             <div className="api-status">
               <span className={`api-dot ${apiConfigured ? 'api-dot--ok' : ''}`} />
-              {apiConfigured ? '接続済み' : '未設定'}
+              {apiConfigured ? (local ? '設定あり' : '接続済み') : '未設定'}
             </div>
           }
         >
           <div className="kv-row">
             <span>APIキー</span>
-            <span className="kv-row__val">{apiConfigured ? 'SecureStringに保存済み' : '未設定'}</span>
+            <span className="kv-row__val">{apiConfigured ? (local ? 'サーバーで管理' : 'SecureStringに保存済み') : '未設定'}</span>
           </div>
           <div className="kv-row">
             <span>APIシークレット</span>
-            <span className="kv-row__val">{apiConfigured ? 'SecureStringに保存済み' : '未設定'}</span>
+            <span className="kv-row__val">{apiConfigured ? (local ? 'サーバーで管理' : 'SecureStringに保存済み') : '未設定'}</span>
           </div>
         </FieldCard>
       </main>
