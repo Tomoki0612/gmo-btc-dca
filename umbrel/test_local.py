@@ -338,8 +338,13 @@ class Local(unittest.TestCase):
             self.assertIsNone(client.lookup("99"))
             fill = client.lookup("99")
             self.assertEqual(
-                (fill["rate"], fill["fee"], fill["amount"]), (11000000, 2, 22000)
+                (fill["rate"], fill["fee"], fill["amount"]), (11000000, 2, 22002)
             )
+        for fee, expected in (("0", 10001), ("-1", 10000), ("1.75", 10002)):
+            with self.subTest(fee=fee):
+                trade = dict(one, size="0.002", price="5000375", fee=fee)
+                with patch.object(client, "private", side_effect=[order, {"list": [trade]}]):
+                    self.assertEqual(client.lookup("99")["amount"], expected)
         self.assertEqual(quantity(1000, Decimal("12000000")), Decimal("0.00008"))
 
     def test_recover_lost_post_response(self):

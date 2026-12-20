@@ -126,7 +126,8 @@ class Exchange:
         fee = sum(D(r["fee"]) for r in rows)
         return dict(
             status="ok",
-            amount=int(gross),
+            # Match the yen amount stored by the AWS purchase history.
+            amount=int((gross + fee).to_integral_value()),
             btc=float(filled),
             rate=float(gross / filled),
             fee=float(fee),
