@@ -1,0 +1,19 @@
+name: tsumibit-trial
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: umbrel/Dockerfile
+      target: trial
+    image: tsumibit-trial:0.1.0
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    ports: ["127.0.0.1:18792:8000"]
+    volumes:
+      - ./trial-data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
