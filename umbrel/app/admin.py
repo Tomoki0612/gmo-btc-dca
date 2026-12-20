@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -65,6 +66,7 @@ def migrate(path, data):
             )
         db.execute("DELETE FROM history")
         seen = set()
+        orders = set()
         allowed = [
             "id",
             "type",
@@ -84,7 +86,7 @@ def migrate(path, data):
         ]
         for raw in data["items"]:
             row = {k: raw[k] for k in allowed if k in raw}
-            if row.get("orderId") == "DRY_RUN":
+            if row.get("type") == "purchase" and row.get("orderId") == "DRY_RUN":
                 continue
             if (
                 not row["id"]
@@ -100,6 +102,22 @@ def migrate(path, data):
             if row["type"] == "purchase":
                 if row["status"] not in ("ok", "failed"):
                     raise ValueError("移行前に未確定注文を照合してください")
+                order_id = row.get("orderId")
+                if order_id is not None:
+                    if type(order_id) not in (str, int) or not str(order_id).strip():
+                        raise ValueError("注文IDが不正です")
+                    key = str(order_id).strip()
+                    if key in orders:
+                        raise ValueError("同じ注文IDの履歴が複数あります")
+                    orders.add(key)
+                if row["status"] == "ok":
+                    amount, btc = row.get("amount"), row.get("btc")
+                    if type(amount) is not int or amount <= 0:
+                        raise ValueError("約定金額を確認してください")
+                    if type(btc) not in (int, float) or btc <= 0 or (
+                        isinstance(btc, float) and not math.isfinite(btc)
+                    ):
+                        raise ValueError("約定BTC数量を確認してください")
                 db.execute(
                     "INSERT OR IGNORE INTO slots VALUES(?, 'imported','{}')",
                     (row["at"][:13],),

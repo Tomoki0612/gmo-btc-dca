@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -218,6 +219,39 @@ class Local(unittest.TestCase):
         self.tick()
         self.client.buy.assert_not_called()
 
+    def test_import_rejects_duplicate_orders_and_invalid_fills(self):
+        row = dict(id="one", orderId="123", at=T.isoformat(), type="purchase", **FILLED)
+        with transaction(self.path) as db:
+            initial = plan(db)
+        for patch_data in (
+            {"orderId": "123"}, {"orderId": 123}, {"orderId": " 123 "},
+            {"orderId": ""}, {"orderId": False},
+            {"amount": None}, {"amount": True}, {"amount": -1}, {"amount": 1.5},
+            {"btc": None}, {"btc": False}, {"btc": 0}, {"btc": float("nan")},
+            {"btc": float("inf")}, {"btc": -1},
+        ):
+            with self.subTest(patch_data=patch_data):
+                second = {**row, "id": "two", "orderId": "456", **patch_data}
+                with self.assertRaises(ValueError):
+                    migrate(self.path, dict(settings=S, items=[row, second]))
+                with transaction(self.path) as db:
+                    self.assertEqual(plan(db), initial)
+                self.assertFalse(self.rows("slots"))
+                self.assertFalse(self.rows("history"))
+
+    def test_import_mixed_history_preserves_changes_and_skips_simulations(self):
+        row = dict(id="filled", at=T.isoformat(), type="purchase", orderId="123", **FILLED)
+        change = dict(id="change", at=T.isoformat(), type="change", field="amount")
+        items = [row, dict(row, id="simulation", orderId="DRY_RUN"), change]
+        self.assertEqual(migrate(self.path, dict(settings=S, items=items)), 2)
+        self.assertEqual({r["id"] for r in self.rows("history")}, {"filled", "change"})
+        self.assertEqual(len(self.rows("slots")), 1)
+
+    def test_import_allows_failed_orders_without_fills(self):
+        row = dict(at=T.isoformat(), type="purchase", status="failed", btc=None, orderId=None)
+        items = [dict(row, id="one"), dict(row, id="two")]
+        self.assertEqual(migrate(self.path, dict(settings=S, items=items)), 2)
+
     def test_import_blocks_pending(self):
         with self.assertRaises(ValueError):
             migrate(
@@ -304,8 +338,13 @@ class Local(unittest.TestCase):
             self.assertIsNone(client.lookup("99"))
             fill = client.lookup("99")
             self.assertEqual(
-                (fill["rate"], fill["fee"], fill["amount"]), (11000000, 2, 22000)
+                (fill["rate"], fill["fee"], fill["amount"]), (11000000, 2, 22002)
             )
+        for fee, expected in (("0", 10001), ("-1", 10000), ("1.75", 10002)):
+            with self.subTest(fee=fee):
+                trade = dict(one, size="0.002", price="5000375", fee=fee)
+                with patch.object(client, "private", side_effect=[order, {"list": [trade]}]):
+                    self.assertEqual(client.lookup("99")["amount"], expected)
         self.assertEqual(quantity(1000, Decimal("12000000")), Decimal("0.00008"))
 
     def test_recover_lost_post_response(self):
@@ -337,7 +376,7 @@ class Local(unittest.TestCase):
         self.arm()
         self.tick()
         dest = self.root / "restored.db"
-        with sqlite3.connect(self.path) as source, sqlite3.connect(dest) as target:
+        with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(dest)) as target:
             source.backup(target)
         create(dest, self.root)
         with transaction(dest) as db:
