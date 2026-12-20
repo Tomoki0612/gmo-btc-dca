@@ -34,7 +34,14 @@ def reconcile(path, client, t):
     for raw in rows:
         row = json.loads(raw[0])
         if not row.get("orderId"):
-            continue
+            if not row.get("clientOrderId"):
+                continue
+            recovered = client.recover(row["clientOrderId"])
+            if not recovered:
+                continue
+            row["orderId"] = recovered
+            with transaction(path) as db:
+                persist(db, row)
         result = client.lookup(row["orderId"])
         if not result:
             continue
@@ -84,6 +91,7 @@ def purchase(path, client, t, live, clock=now):
             return
         row = dict(
             id=key,
+            clientOrderId=t.strftime("tsumibitJST%Y%m%d%H"),
             type="purchase",
             status="pending",
             at=t.isoformat(),
@@ -101,7 +109,7 @@ def purchase(path, client, t, live, clock=now):
     if row["status"] != "pending":
         return
     try:
-        row["orderId"] = client.buy(size)
+        row["orderId"] = client.buy(size, row["clientOrderId"])
         with transaction(path) as db:
             persist(db, row)
     except Exception:
