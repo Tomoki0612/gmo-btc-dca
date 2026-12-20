@@ -57,7 +57,7 @@ function Plan({ settings, balance, edit, onSaved, busy, setBusy, now }) {
   const { paused, amount, frequency, scheduleDay, scheduleTime, hasSchedule, apiConfigured } = settings;
   const [error, setError] = useState('');
   const power = balance.data?.buyingPower;
-  const scheduled = hasSchedule && apiConfigured;
+  const scheduled = hasSchedule && (apiConfigured || settings.live === false);
   const next = nextPurchase(settings, now);
   const action = paused ? '再開' : '一時停止';
   const toggle = async () => {
@@ -92,7 +92,8 @@ function Plan({ settings, balance, edit, onSaved, busy, setBusy, now }) {
           <div className="dash-bonus">次のボーナス追加分<br />{next.nextBonus}</div>
         )}
         {!hasSchedule && <p>金額とスケジュールを設定してください。</p>}
-        {!apiConfigured && <p>自動購入にはAPIキーの設定が必要です。</p>}
+        {settings.live === false && <p>試算結果は右上のメニューに記録します。注文は送信しません。</p>}
+        {!apiConfigured && settings.live !== false && <p>自動購入にはAPIキーの設定が必要です。</p>}
         <div className="dash-actions">
           <button className="btn btn--primary" onClick={edit}>積立設定を{hasSchedule ? '変更' : '作成'}</button>
           {hasSchedule && <button className="btn" disabled={!!busy || (paused && !scheduled)} onClick={toggle}>
@@ -134,6 +135,9 @@ export function HomePage({ active, savedSettings, onNavigate, onSaved }) {
           <div className="brand">
             <span className="brand__mark" aria-hidden>₿</span>
             <span className="brand__name">ツミビット</span>
+            {typeof savedSettings.live === 'boolean' && <span className={savedSettings.live ? 'mode-tag live' : 'mode-tag'}>
+              {savedSettings.live ? '本番' : '試算'}
+            </span>}
           </div>
           <button
             type="button"
@@ -162,7 +166,7 @@ export function HomePage({ active, savedSettings, onNavigate, onSaved }) {
           <Plan now={now} settings={savedSettings} balance={balance} edit={() => setTab('settings')}
             onSaved={onSaved} busy={busy} setBusy={setBusy} />
           <div className="dash-grid">
-            <BalanceCard balance={balance} apiConfigured={savedSettings.apiConfigured}
+            <BalanceCard balance={balance} apiConfigured={savedSettings.apiConfigured} local={typeof savedSettings.live === "boolean"}
               refresh={refresh} onSetup={() => onNavigate('api')} />
             <Recent history={history} refresh={refresh} showHistory={() => setTab('history')} />
           </div>

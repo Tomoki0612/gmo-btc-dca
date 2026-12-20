@@ -1,0 +1,13 @@
+.entry { min-height: 100dvh; display: grid; place-items: center; padding: 18px; color: var(--text); background: var(--bg) }
+.entry form, .local-panel { width: min(420px, 100%); border: 1px solid var(--border); border-radius: 20px; padding: clamp(18px,5vw,32px); background: var(--surface); color: var(--text) }
+.entry h1 { font-size: 22px; margin: 26px 0 }
+.entry label { display:block; font-size: 14px }
+.entry input { width:100%; padding:12px; font-size:16px; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:9px; margin:8px 0 20px }
+.entry button { width:100% }
+.entry p:not([role]), .local-panel p { color:var(--text-dim); font-size:14px; line-height:1.65; margin:16px 0 0 }
+.local-panel { margin:auto; max-width:95vw; max-height:85dvh }
+.local-panel::backdrop { background:#000b }
+.local-panel h2, .local-panel h3, .local-panel hr, .local-panel button { margin-block:12px }
+.local-panel hr { border:0; border-top:1px solid var(--border) }
+.mode-tag { font-size:12px; letter-spacing:0; border:1px solid currentColor; border-radius:6px; padding:3px 6px; color:var(--accent) }
+.mode-tag.live { color:var(--red) }

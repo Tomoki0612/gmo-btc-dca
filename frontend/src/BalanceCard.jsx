@@ -1,6 +1,6 @@
 import { fmtBtc, fmtYen, fmtTimeShort } from './schedule';
 
-export function BalanceCard({ balance, apiConfigured, refresh, onSetup }) {
+export function BalanceCard({ balance, apiConfigured, refresh, onSetup, local }) {
   const { data, error, loading } = balance;
   if (!apiConfigured) {
     return (
@@ -18,7 +18,7 @@ export function BalanceCard({ balance, apiConfigured, refresh, onSetup }) {
           </div>
         </div>
         <div className="field-card__footer">
-          <div className="field-card__hint"><button type="button" className="text-btn" onClick={onSetup}>APIキーを設定する →</button></div>
+          <div className="field-card__hint"><button type="button" className="text-btn" onClick={onSetup}>{local ? "設定方法を確認" : "APIキーを設定する"} →</button></div>
         </div>
       </section>
     );
