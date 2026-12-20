@@ -1,0 +1,4 @@
+fastapi==0.141.1
+uvicorn==0.52.1
+httpx==0.28.1
+pyotp==2.12.5
